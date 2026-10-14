@@ -17,7 +17,7 @@
   const YD_CLIENT_ID = '1a41c4a990134194996b23e022088a33'; // Yandex OAuth app "Habitat 32"
   const SYNC_DEBOUNCE_MS = 150 * 1000;             // quiet period after points/photos before upload
   const SYNC_TRACK_MS = 15 * 60 * 1000;            // track-only changes: at most every 15 min
-  const SYNC_BACKOFF_MIN = [1, 5, 15, 60];
+  const SYNC_BACKOFF_MIN = [1, 2, 5, 10];
   const PREFETCH_ZOOMS = [15, 14, 13, 12, 11, 10];
   const PREFETCH_RADIUS_M = 2500;
   const PREFETCH_MAX = 600;
@@ -136,7 +136,7 @@
   let firstFixCentered = false;
 
   // ---------- habitat database (generated habitats.js) ----------
-  const APP_VERSION = '36';
+  const APP_VERSION = '37';
   const DB = { regions: [], categories: [], classes: [], habitats: [], generated: '' };
   function loadDbObject(obj) {
     if (!obj || !Array.isArray(obj.classes)) return false;
@@ -678,6 +678,8 @@
       if (retryT) { clearTimeout(retryT); retryT = null; }
     } catch (e) {
       const isAuth = e && e.name === 'AuthError';
+      if (e && e.uploaded) attempts = 0; // progress was made: retry soon
+      if (e && e.uploaded) lastSync = Date.now();
       const m = SYNC_BACKOFF_MIN[Math.min(attempts, SYNC_BACKOFF_MIN.length - 1)];
       attempts++;
       lastError = isAuth ? t('sync_auth') : t('sync_err', { e: (e && e.message) || e, m });
@@ -751,7 +753,9 @@
     if (ytoken && observer) { dirtyData = true; flushAndSync(); } else showSync();
   });
   $('syncNow').addEventListener('click', async () => { if (observer) { dirtyData = true; await flushAndSync(); } });
-  window.addEventListener('online', () => { showSync(); runSync(); });
+  window.addEventListener('online', () => { attempts = 0; showSync(); runSync(); });
+  // tap the "Disk: ..." line to retry right now
+  $('syncState').addEventListener('click', () => { attempts = 0; if (retryT) { clearTimeout(retryT); retryT = null; } lastError = null; runSync(); });
   window.addEventListener('offline', () => showSync());
   if ('serviceWorker' in navigator) navigator.serviceWorker.addEventListener('message', (e) => { if (e.data && e.data.type === 'synced') { lastSync = e.data.at || Date.now(); showSync(); } });
 
