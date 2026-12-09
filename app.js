@@ -1158,11 +1158,13 @@
     habPick = { rid, value, cb };
     const box = $('habList'); box.innerHTML = '';
     let lastCat = null, lastCls = null;
-    for (const o of habitatOptions(rid)) {
+    const opts = habitatOptions(rid), perCls = new Map();
+    for (const o of opts) if (!o.other) perCls.set(o.cls.id, (perCls.get(o.cls.id) || 0) + 1);
+    for (const o of opts) {
       if (!o.other) {
         const cat = catById.get(o.cls.cat);
         if (cat !== lastCat) { lastCat = cat; lastCls = null; const h = document.createElement('div'); h.className = 'hab-cat'; h.textContent = cat ? `${cat.id}. ${L(cat)}` : '—'; box.appendChild(h); }
-        if (o.cls !== lastCls) { lastCls = o.cls; const h = document.createElement('div'); h.className = 'hab-cls'; h.textContent = `${o.cls.id} ${L(o.cls)}`; box.appendChild(h); }
+        if (o.cls !== lastCls) { lastCls = o.cls; if (perCls.get(o.cls.id) === 1 && o.type == null && !(o.rec && (o.rec.ru || o.rec.zh))) { /* единственный пункт без своего названия — заголовок дублировал бы его */ } else { const h = document.createElement('div'); h.className = 'hab-cls'; h.textContent = `${o.cls.id} ${L(o.cls)}`; box.appendChild(h); } }
       }
       const b = document.createElement('button'); b.type = 'button'; b.className = 'hab-item' + (o.other ? ' other' : '') + (value === o.value ? ' sel' : '');
       b.textContent = habLabel(o);
