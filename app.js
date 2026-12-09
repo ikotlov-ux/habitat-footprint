@@ -7,7 +7,7 @@
   'use strict';
 
   // ---------- constants ----------
-  const APP_VERSION = '38';
+  const APP_VERSION = '39';
   const APP_NAME = 'Habitat/Footprint';
   const LS = 'hf_';                                 // localStorage prefix (old app used fp_)
   const TRACK_MIN_SECONDS = 5;
