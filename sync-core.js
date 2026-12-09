@@ -1,4 +1,4 @@
-/* Habitat 32 — Yandex Disk upload core. Shared by the page (app.js) and the service worker (sw.js).
+/* Habitat/Footprint — Yandex Disk upload core. Shared by the page (app.js) and the service worker (sw.js).
  * Uploads every item of the IndexedDB "outbox" store ({path, blob, updated}) to Yandex Disk via the REST API:
  *   PUT  /v1/disk/resources?path=<dir>            (create folders, 409 = exists)
  *   GET  /v1/disk/resources/upload?path=<file>&overwrite=true  -> {href, method}
@@ -7,7 +7,7 @@
 (function (root) {
   'use strict';
   const API = 'https://cloud-api.yandex.net/v1/disk/resources';
-  const DB_NAME = 'field-points';
+  const DB_NAME = 'habitat-footprint';
 
   function openDb() {
     return new Promise((resolve, reject) => {
@@ -71,10 +71,15 @@
     const u = await fetchT(href, { method: method || 'PUT', body: blob }, Math.max(60000, ((blob && blob.size) || 0) / 5));
     if (!(u.ok || u.status === 201 || u.status === 202)) throw new Error(`put: HTTP ${u.status}`);
   }
-  async function uploadRetry(token, path, blob) {
+  async function deleteOne(token, path) {
+    const full = path.startsWith('/') ? path : '/' + path;
+    const r = await check(await fetchT(`${API}?path=${encodeURIComponent(full)}&permanently=true`, { method: 'DELETE', headers: hdr(token) }, 30000), 'delete');
+    if (!(r.ok || r.status === 202 || r.status === 204 || r.status === 404)) throw new Error(`delete: HTTP ${r.status}`);
+  }
+  async function uploadRetry(token, path, blob, op) {
     let err;
     for (let i = 0; i < 3; i++) {
-      try { return await uploadOne(token, path, blob); }
+      try { return op === 'delete' ? await deleteOne(token, path) : await uploadOne(token, path, blob); }
       catch (e) {
         if (e && e.name === 'AuthError') throw e;
         err = e;
@@ -89,14 +94,15 @@
    *  A failed file does not stop the queue: it stays in the outbox and the rest continue.
    *  Items re-queued while uploading (newer `updated`) are kept for the next run. */
   async function processOutbox(db, token, onProgress) {
-    const isPhoto = (p) => /\.jpe?g$/i.test(p);
+    // order: data files, deletions, photo uploads; oldest first within a group
+    const rank = (it) => (it.op === 'delete' ? 1 : /\.jpe?g$/i.test(it.path) ? 2 : 0);
     const items = (await getAll(db, 'outbox')).sort((a, b) =>
-      (isPhoto(a.path) - isPhoto(b.path)) || ((a.updated || 0) - (b.updated || 0)));
+      (rank(a) - rank(b)) || ((a.updated || 0) - (b.updated || 0)));
     let done = 0, failed = 0, streak = 0, lastErr = null;
     for (let i = 0; i < items.length; i++) {
       const it = items[i];
       try {
-        await uploadRetry(token, it.path, it.blob);
+        await uploadRetry(token, it.path, it.blob, it.op);
         const cur = await get(db, 'outbox', it.path);
         if (cur && cur.updated === it.updated) await del(db, 'outbox', it.path);
         done++; streak = 0;

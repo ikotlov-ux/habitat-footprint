@@ -4,15 +4,12 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no">
 <meta name="theme-color" content="#1b5e20">
-<title>Habitat 32</title>
+<title>Habitat/Footprint</title>
 <link rel="manifest" href="manifest.webmanifest">
 <link rel="icon" href="icon.svg" type="image/svg+xml">
 <link rel="apple-touch-icon" href="icon-180.png">
 <link rel="stylesheet" href="vendor/ol.css">
-<script src="vendor/ol.js"></script>
-<script src="vendor/jszip.min.js"></script>
-<script src="vendor/piexif.js"></script>
-<script src="vendor/qrcode.js"></script>
+<script defer src="vendor/ol.js"></script>
 <style>
 :root{--bg:#0d1710;--card:#17251a;--line:#2a3c2e;--green:#2e7d32;--green2:#43a047;--text:#edf5ee;--muted:#a2b5a6;--red:#b3261e;--blue:#1976d2}
 *{box-sizing:border-box;-webkit-tap-highlight-color:transparent}
@@ -84,6 +81,55 @@ details summary::before{content:'▸ ';color:var(--muted)}details[open] summary:
 .cam .shutter:disabled{opacity:.4}
 .cam .sbtn{border:0;border-radius:12px;padding:10px 14px;background:rgba(255,255,255,.18);color:#fff;font-size:14px;font-weight:650}
 .cam .meta{position:absolute;left:12px;bottom:112px;color:#fff;font-size:12px;font-family:ui-monospace,monospace;text-shadow:0 0 4px #000}
+.ptlist{display:flex;flex-direction:column;gap:6px;margin-top:8px;max-height:46vh;overflow:auto}
+.ptrow{display:flex;align-items:center;gap:9px;width:100%;text-align:left;border:1px solid #2f4634;border-radius:10px;background:#0f1912;color:var(--text);padding:8px}
+.ptrow .no{flex:none;min-width:30px;height:30px;border-radius:15px;background:var(--green2);color:#fff;font-weight:800;display:flex;align-items:center;justify-content:center;font-size:13px}
+.ptrow .tx{flex:1;font-size:13px;line-height:1.3}.ptrow .tx small{display:block;color:var(--muted);font-size:11px}.ptrow .tx em{color:#ffd54f;font-style:normal}.ptrow .go{color:var(--muted);font-size:16px}
+.dayrow{display:flex;gap:8px;align-items:center}.dayrow select{flex:1}
+.banner{background:#3a3220;border:1px solid #7a6a3a;color:#ffe9a8;border-radius:10px;padding:8px 10px;font-size:12px;margin:8px 0 0}
+.signs{border:1px solid #3d3326;background:#1d1a14;border-radius:12px;padding:9px 10px;margin-top:10px}.signs summary{font-size:14px}
+.sgrow{display:flex;align-items:center;gap:6px;border-bottom:1px solid #3a3226;padding:6px 0;font-size:13px}.sgrow span{flex:1}.sgrow small{display:block;color:var(--muted);font-size:11px}
+.sgrow button{border:0;background:#2a2a22;color:#fff;border-radius:8px;width:34px;height:32px;font-size:14px}
+.addsign{width:100%;margin-top:8px;background:#5d4037}
+.cardlinks{font-size:11px;color:var(--muted);margin-top:8px;line-height:1.5}.cardlinks a{color:#ffcc80}
+.sheet{position:fixed;inset:0;z-index:150;background:rgba(0,0,0,.6);display:flex;align-items:flex-end}
+.sheetbox{width:100%;max-height:92vh;overflow:auto;background:var(--card);border-radius:18px 18px 0 0;border-top:1px solid var(--line);padding:12px 12px 18px}
+.sheethead{display:flex;align-items:center;justify-content:space-between;margin-bottom:6px}.sheethead button{border:0;background:#2a3c2e;color:#fff;border-radius:9px;padding:6px 10px}
+.sgsec{margin-top:10px}.sgsel{font-size:12px;color:#ffcc80;margin-left:4px}
+.chips{display:flex;flex-wrap:wrap;gap:6px}.chip{border:1px solid #3a5240;background:#0f1912;color:var(--text);border-radius:16px;padding:7px 11px;font-size:13px}.chip.sel{background:var(--green);border-color:var(--green2)}
+#sgTabs{flex-wrap:nowrap;overflow-x:auto;padding-bottom:4px;margin:6px 0}#sgTabs .chip{white-space:nowrap}
+.agrid{display:grid;grid-template-columns:repeat(3,1fr);gap:6px}.abtn{border:1px solid #3a5240;background:#0f1912;color:var(--text);border-radius:10px;padding:7px 4px;font-size:12px;line-height:1.2;min-height:48px}
+.abtn small{display:block;font-size:9px;color:var(--muted);font-style:italic;margin-top:2px}.abtn.sel{background:#5d4037;border-color:#a1887f}
+.stepper{display:flex;gap:6px;align-items:center}.stepper button{width:52px;height:46px;border:0;border-radius:10px;background:#2a3c2e;color:#fff;font-size:24px;font-weight:700}.stepper input{flex:1;text-align:center;font-size:20px;font-weight:700}
+.segc{display:flex;border:1px solid #3a5240;border-radius:10px;overflow:hidden}.segc button{flex:1;border:0;border-right:1px solid #3a5240;background:#0f1912;color:var(--text);padding:9px 2px;font-size:12px}.segc button:last-child{border-right:0}.segc button.sel{background:var(--green)}
+.ov{position:fixed;inset:0;z-index:120;background:var(--bg);display:flex;flex-direction:column}
+.ovhead{display:flex;align-items:center;gap:10px;padding:10px 12px;border-bottom:1px solid var(--line);background:#0a110c}.ovhead b{flex:1;font-size:16px}.ovhead button{border:0;background:#2a3c2e;color:#fff;border-radius:9px;padding:7px 12px;font-size:16px}
+.ovhead .badge{font-size:10px;color:#ffcc80;border:1px solid #7a5a2a;border-radius:8px;padding:2px 6px}.ovhead .badge:empty{display:none}
+.ovbody{flex:1;overflow:auto;padding:12px}.ovfoot{display:flex;gap:9px;padding:10px 12px;border-top:1px solid var(--line);background:#0a110c}.ovfoot .btn{flex:1}
+.thumbs{display:grid;grid-template-columns:repeat(4,1fr);gap:6px}.thumb{position:relative;aspect-ratio:3/4;border-radius:8px;overflow:hidden;background:#000}
+.thumb img{width:100%;height:100%;object-fit:cover}.thumb span{position:absolute;left:4px;bottom:3px;color:#fff;font-size:11px;font-weight:700;text-shadow:0 0 3px #000}
+.thumb button{position:absolute;right:3px;top:3px;width:26px;height:26px;border:0;border-radius:13px;background:rgba(0,0,0,.65);color:#fff;font-size:13px}
+.thumb.del img{opacity:.25}.thumb.del::after{content:'';position:absolute;inset:0;border:2px solid #ef5350;border-radius:8px}
+.btnrow{display:flex;gap:6px;margin-top:8px}.btnrow .btn{flex:1;padding:10px 6px;font-size:13px}
+#moveMap{position:absolute;inset:0}.cross{position:absolute;left:50%;top:50%;width:44px;height:44px;margin:-22px 0 0 -22px;pointer-events:none}
+.cross::before,.cross::after{content:'';position:absolute;background:#ff1744;box-shadow:0 0 0 1px #fff}.cross::before{left:21px;top:0;width:2px;height:44px}.cross::after{top:21px;left:0;height:2px;width:44px}
+.movebar{position:absolute;left:10px;right:10px;bottom:14px;background:rgba(13,23,16,.94);border:1px solid var(--line);border-radius:14px;padding:10px;font-size:13px}.movebar .row{margin-top:8px}
+.photoview{position:fixed;inset:0;z-index:160;background:#000;display:flex;flex-direction:column}.photoview img{flex:1;min-height:0;width:100%;object-fit:contain}.photoview .cap{color:#ddd;font-size:11px;padding:6px 10px;font-family:ui-monospace,monospace}
+.cam .lvl{position:absolute;inset:0;width:100%;height:100%;pointer-events:none}
+.cam video.contrast{filter:contrast(1.6) brightness(.95) saturate(.8)}
+.viewbadge{position:absolute;left:50%;transform:translateX(-50%);bottom:150px;background:rgba(0,0,0,.6);color:#ffd54f;border-radius:14px;padding:5px 11px;font-size:12px;font-weight:700;white-space:nowrap}.viewbadge.ok{color:#66bb6a}
+.cam .side{display:flex;flex-direction:column;gap:6px;width:110px}.cam .side .sbtn{padding:8px 6px;font-size:12px}.cam .sbtn.on{background:#f9a825;color:#000}
+.flash{position:absolute;inset:0;background:#fff;opacity:.55;pointer-events:none}
+.busy{position:absolute;left:12px;top:96px;background:rgba(0,0,0,.6);color:#fff;border-radius:12px;padding:5px 10px;font-size:12px}
+.rv{position:fixed;inset:0;z-index:210;background:#000;display:flex;flex-direction:column;color:#fff}
+.rvtop{padding:8px 12px;font-size:12px;display:flex;justify-content:space-between;gap:8px;background:#0a0f0b}
+.rvstage{flex:1;min-height:0;display:flex;align-items:center;justify-content:center;overflow:hidden}.rvstage canvas{touch-action:none}
+.rvbar{padding:6px 10px;background:#0a0f0b;font-size:12px}.rvbar .row{align-items:center;margin-top:6px}.rvbar input{padding:7px;font-size:15px;width:80px;flex:none}
+#rvViews{padding:6px 10px;background:#0a0f0b}#rvViews .chip{padding:5px 9px;font-size:12px}
+.rvbtm{display:flex;gap:6px;padding:8px 10px 14px;background:#0a0f0b}.rvbtm .btn{flex:1;padding:12px 4px;font-size:13px}.btn.on{background:#f9a825;color:#000}
+.toast{position:fixed;left:12px;right:12px;bottom:84px;z-index:300;background:#263b2b;border:1px solid #4d7a55;color:#fff;border-radius:12px;padding:10px 12px;font-size:13px;text-align:center}.toast.err{background:#5a1e1a;border-color:#b3261e}
+.popbtn{margin-top:6px;border:0;border-radius:7px;background:#2e7d32;color:#fff;padding:6px 10px;font-size:12px;font-weight:700}
+.setrow{display:flex;align-items:center;justify-content:space-between;gap:10px;margin-top:10px;font-size:13px}.setrow select{width:auto;padding:7px}.setrow input[type=checkbox]{width:22px;height:22px}
 </style>
 </head>
 <body>
@@ -142,12 +188,12 @@ details summary::before{content:'▸ ';color:var(--muted)}details[open] summary:
 </div>
 
 <div class="hdr">
- <img src="icon-192.png" alt="ИПЭЭ РАН">
+ <img src="icon-192.png" alt="ИПЭЭ РАН" width="46" height="46">
  <div class="lab"><span data-i18n-html="lab_main"></span><small data-i18n="lab_sub"></small></div>
- <img id="labLogo" class="labph" src="lab-logo.png" alt="Лаборатория биогеоценологии" onerror="this.removeAttribute('src');this.style.visibility='hidden'">
+ <img id="labLogo" class="labph" src="lab-logo.png" width="46" height="46" alt="Лаборатория биогеоценологии" onerror="this.removeAttribute('src');this.style.visibility='hidden'">
 </div>
 <div id="updateBar" class="updatebar hidden"><span data-i18n="update_avail"></span><button id="updateNow" data-i18n="update_now"></button></div>
-<div class="titlerow"><button id="qrTop" class="langbtn qrtop" data-i18n-title="qr_btn" aria-label="QR">▦ QR</button><h1>Habitat 32</h1><button id="langBtn" class="langbtn" data-i18n="lang_btn"></button></div>
+<div class="titlerow"><button id="qrTop" class="langbtn qrtop" data-i18n-title="qr_btn" aria-label="QR">▦ QR</button><h1>Habitat/Footprint</h1><button id="langBtn" class="langbtn" data-i18n="lang_btn"></button></div>
 <div id="verLabel" class="verlabel"></div>
 <div class="card" style="padding:7px">
  <div class="mapwrap">
@@ -184,18 +230,21 @@ details summary::before{content:'▸ ';color:var(--muted)}details[open] summary:
  <div class="stats"><span id="syncState" style="cursor:pointer">—</span><span id="tileState"></span></div>
 </div>
 
+<div id="importHint" class="hint hidden"><span id="importHintText"></span><span class="row gap"><button id="importYes" class="btn primary" data-i18n="import_yes"></button><button id="importNo" class="btn" data-i18n="import_no"></button></span></div>
+
 <div class="card">
- <div class="row"><button id="trackToggle" class="btn blue"></button><button id="changeObserver" class="btn" data-i18n="observer_btn"></button></div>
+ <div class="row"><button id="trackToggle" class="btn blue"></button><button id="newSeg" class="btn" data-i18n="seg_btn" disabled></button><button id="changeObserver" class="btn" data-i18n="observer_btn"></button></div>
  <div class="stats"><span id="trackStats">—</span><span id="gpsState">GPS: …</span></div>
 </div>
 
 <div class="card">
  <div id="regionHint" class="hint hidden"><span id="regionHintText"></span><span class="row gap"><button id="regionYes" class="btn primary" data-i18n="region_yes"></button><button id="regionNo" class="btn" data-i18n="region_no"></button></span></div>
  <label data-i18n="region_lbl"></label><select id="region"></select>
- <label class="gap" data-i18n="class_lbl"></label><select id="category"></select><button id="categoryBtn" class="pickbtn" type="button"></button>
+ <label class="gap" data-i18n="class_lbl"></label><button id="categoryBtn" class="pickbtn" type="button"></button>
  <p id="regionEmpty" class="tiny hidden" data-i18n="region_empty"></p>
  <details id="habInfo" class="hidden gap"><summary class="tiny" data-i18n="hab_info"></summary><div id="habInfoText" class="tiny"></div></details>
  <label class="gap" data-i18n="desc_lbl"></label><input id="note" data-i18n-ph="desc_ph">
+ <details id="signsBox" class="signs"><summary>🐾 <span data-i18n="signs_title"></span> (<span id="signsN">0</span>)</summary><div id="signsList"></div></details>
 </div>
 
 <div class="card">
@@ -214,31 +263,114 @@ details summary::before{content:'▸ ';color:var(--muted)}details[open] summary:
 </div>
 
 <div class="card">
- <div class="row"><span id="pointCount" class="pill">—</span><button id="clearToday" class="btn red" data-i18n="clear_today"></button></div>
+ <div class="dayrow"><span id="pointCount" class="pill">—</span><select id="daySel"></select></div>
+ <div id="dayBanner" class="banner hidden"></div>
+ <div id="ptList" class="ptlist"></div>
+ <button id="clearDay" class="btn red gap" style="width:100%" data-i18n="clear_day"></button>
  <p class="tiny" data-i18n="points_note"></p>
 </div>
 
+<div class="card">
+ <details id="settingsBox"><summary data-i18n="set_title"></summary>
+  <div class="setrow"><span data-i18n="set_cam"></span><select id="setCam"><option value="app" data-i18n="set_cam_app"></option><option value="sys" data-i18n="set_cam_sys"></option></select></div>
+  <div class="setrow"><span data-i18n="set_review"></span><input id="setReview" type="checkbox"></div>
+  <div class="setrow"><span data-i18n="set_hires"></span><input id="setHires" type="checkbox"></div>
+  <p id="setHiresNote" class="tiny"></p>
+  <p class="tiny" data-i18n="set_card_note"></p>
+  <div class="cardlinks">📏 <a href="card/footprint-cards-A4.png" download="footprint-cards-A4.png" data-i18n="card_a4"></a> · <a href="card/footprint-card-5cm.png" download="footprint-card-5cm.png" data-i18n="card_one"></a></div>
+  <button id="importBtn" class="btn gap" style="width:100%" data-i18n="import_btn"></button>
+  <p id="importState" class="tiny"></p>
+ </details>
+</div>
 
+<!-- point editing -->
+<div id="editOv" class="ov hidden">
+ <div class="ovhead"><button id="edBack" type="button">←</button><b id="edTitle"></b><span id="edBadge" class="badge"></span></div>
+ <div class="ovbody">
+  <label data-i18n="region_lbl"></label><select id="edRegion"></select>
+  <label class="gap" data-i18n="class_lbl"></label><button id="edHab" class="pickbtn" type="button"></button>
+  <label class="gap" data-i18n="desc_lbl"></label><input id="edDesc" data-i18n-ph="desc_ph">
+  <label class="gap" data-i18n="coords_lbl"></label>
+  <div class="row"><div id="edCoords" class="coord" style="align-self:center"></div><button id="edMove" class="btn" type="button" data-i18n="move_btn"></button></div>
+  <p id="edMoved" class="tiny"></p>
+  <label class="gap"><span data-i18n="photos_lbl"></span> (<span id="edPhN"></span>)</label>
+  <div id="edPhotos" class="thumbs"></div>
+  <div class="btnrow"><button id="edPhAdd" class="btn" type="button" data-i18n="ph_add"></button><button id="edPhDelLast" class="btn" type="button" data-i18n="ph_del_last"></button><button id="edPhDelAll" class="btn" type="button" data-i18n="ph_del_all"></button></div>
+  <details class="signs" open><summary>🐾 <span data-i18n="signs_title"></span> (<span id="edSignsN">0</span>)</summary><div id="edSigns"></div></details>
+  <button id="edDelete" class="btn red gap" type="button" style="width:100%" data-i18n="pt_delete"></button>
+  <p class="tiny" data-i18n="edit_note"></p>
+ </div>
+ <div class="ovfoot"><button id="edCancel" class="btn" type="button" data-i18n="cancel"></button><button id="edSave" class="btn primary" type="button" style="padding:13px;font-size:15px" data-i18n="save"></button></div>
+</div>
+
+<div id="moveOv" class="ov hidden">
+ <div id="moveMap"></div><div class="cross"></div>
+ <div class="movebar"><div id="moveInfo"></div><p class="tiny" data-i18n="move_hint"></p>
+  <div class="row"><button id="moveCancel" class="btn" type="button" data-i18n="cancel"></button><button id="moveReset" class="btn" type="button" data-i18n="move_reset"></button><button id="moveOk" class="btn primary" type="button" style="padding:13px;font-size:15px" data-i18n="move_ok"></button></div>
+ </div>
+</div>
+
+<div id="phView" class="photoview hidden"><img id="phImg" alt=""><div id="phCap" class="cap"></div>
+ <div class="ovfoot"><button id="phClose" class="btn" type="button" data-i18n="close"></button><button id="phDel" class="btn red" type="button"></button></div>
+</div>
+
+<!-- animal signs sheet -->
+<div id="signSheet" class="sheet hidden">
+ <div class="sheetbox">
+  <div class="sheethead"><b id="sgTitle"></b><button id="sgClose" type="button">✕</button></div>
+  <div class="sgsec"><label><span data-i18n="sg_animal"></span>: <span id="sgSel" class="sgsel"></span></label>
+   <input id="sgSearch" type="search" autocomplete="off" data-i18n-ph="sg_search">
+   <div id="sgTabs" class="chips"></div>
+   <div id="sgAnimals" class="agrid"></div>
+  </div>
+  <div class="sgsec"><label data-i18n="sg_activity"></label><div id="sgActs" class="chips"></div></div>
+  <div class="sgsec"><label data-i18n="sg_count"></label>
+   <div class="stepper"><button id="sgMinus" type="button">−</button><input id="sgCount" inputmode="numeric" autocomplete="off"><button id="sgPlus" type="button">+</button></div>
+   <div id="sgRanges" class="chips gap"></div></div>
+  <div class="sgsec"><label data-i18n="sg_age"></label><div id="sgAge" class="segc"></div></div>
+  <div class="sgsec"><label data-i18n="sg_note"></label><input id="sgNote" autocomplete="off" data-i18n-ph="sg_note_ph"></div>
+  <div class="row gap"><button id="sgMore" class="btn" type="button" data-i18n="sg_more"></button><button id="sgAdd" class="btn primary" type="button" style="padding:13px;font-size:15px"></button></div>
+ </div>
+</div>
 
 <div id="camModal" class="cam hidden">
  <video id="camVideo" autoplay playsinline muted></video>
  <svg id="camOverlay" class="ovl"></svg>
+ <svg id="camLevel" class="lvl"></svg>
+ <div id="camFlash" class="flash hidden"></div>
  <div class="top">
   <div class="rumb" id="camRumb">—<small id="camRumbSub"></small></div>
   <div class="hint" data-i18n="cam_hint"></div>
  </div>
+ <div id="camView" class="viewbadge"></div>
+ <div id="camBusy" class="busy hidden" data-i18n="ph_busy"></div>
  <svg class="rose" id="camRose" viewBox="0 0 100 100"><circle cx="50" cy="50" r="46" fill="rgba(0,0,0,.45)" stroke="#fff" stroke-width="2"/><g id="roseDial"><polygon points="50,8 44,50 56,50" fill="#e53935"/><polygon points="50,92 44,50 56,50" fill="#fff"/><text x="50" y="22" font-size="13" fill="#fff" text-anchor="middle" font-weight="700">N</text></g><circle cx="50" cy="50" r="4" fill="#fff"/></svg>
  <div class="meta" id="camMeta"></div>
  <div class="bottom">
   <button id="camClose" class="sbtn" data-i18n="close"></button>
-  <button id="camShutter" class="shutter"></button>
-  <span style="width:70px"></span>
+  <button id="camShutter" class="shutter" aria-label="shutter"></button>
+  <div class="side"><button id="camContrast" class="sbtn" type="button"></button><button id="camMeasure" class="sbtn" type="button" data-i18n="measure_btn"></button></div>
  </div>
 </div>
 
-<div class="footer"><span data-i18n="footer"></span> · <a href="https://github.com/ikotlov-ux/khingan-field-app" data-i18n="source"></a></div>
+<!-- review after the shot -->
+<div id="rv" class="rv hidden">
+ <div class="rvtop"><span id="rvInfo"></span><span data-i18n="rv_title"></span></div>
+ <div id="rvStage" class="rvstage"><canvas id="rvCanvas"></canvas></div>
+ <div id="rvMeasureBar" class="rvbar hidden">
+  <div id="rvMsg"></div>
+  <div id="rvLenRow" class="row hidden"><span data-i18n="rv_len"></span><input id="rvLen" inputmode="decimal"><span id="rvLenChips" class="chips" style="flex:none"><button type="button" class="chip" data-l="5">5</button><button type="button" class="chip" data-l="10">10</button><button type="button" class="chip" data-l="15">15</button><button type="button" class="chip" data-l="20">20</button></span></div>
+  <div id="rvRot" class="row hidden"><button id="rvRotL" type="button" class="chip" style="flex:none">⟲ 15°</button><button id="rvRotR" type="button" class="chip" style="flex:none">⟳ 15°</button><span class="tiny" data-i18n="rv_frame_hint"></span></div>
+ </div>
+ <div id="rvViews" class="chips"></div>
+ <div class="rvbtm"><button id="rvRetake" class="btn" type="button" data-i18n="rv_retake"></button><button id="rvContrast" class="btn" type="button">◐ <span data-i18n="contrast"></span></button><button id="rvMeasure" class="btn" type="button" data-i18n="measure_btn"></button><button id="rvKeep" class="btn primary" type="button" style="padding:12px 4px;font-size:14px" data-i18n="rv_keep"></button></div>
+</div>
+
+<div id="toast" class="toast hidden"></div>
+
+<div class="footer"><span data-i18n="footer"></span> · <a href="https://github.com/ikotlov-ux/habitat-footprint" data-i18n="source"></a></div>
 
 <div class="bar"><button id="share" class="btn primary" style="margin:0;padding:14px" data-i18n="share"></button></div>
-<script src="i18n.js"></script><script src="habitats.js"></script><script src="sync-core.js"></script><script src="app.js"></script>
+<script defer src="i18n.js"></script><script defer src="habitats.js"></script><script defer src="sync-core.js"></script><script defer src="measure.js"></script><script defer src="app.js"></script>
 </body>
 </html>

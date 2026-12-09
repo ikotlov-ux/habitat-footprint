@@ -1,38 +1,60 @@
-/* Habitat 32 — field points, track and photos for Bolshoy Khingan
- * OpenLayers map with offline tile prefetch, geolocation, IndexedDB + OPFS storage, CSV/GPX/ZIP export,
- * Web Share, in-app camera with compass overlay + EXIF, automatic upload to Yandex Disk.
- * UI languages: Russian / Chinese (i18n.js). Static, no build step. Requires HTTPS.
+/* Habitat/Footprint — field points, animal signs, track and photos (fork of Habitat 32).
+ * OpenLayers map with offline tiles, geolocation, IndexedDB + OPFS storage, CSV/GPX/ZIP export,
+ * Web Share, in-app camera with compass, level, contrast and track measurement (5 cm reference card),
+ * automatic upload to Yandex Disk. UI languages: Russian / Chinese (i18n.js). Static, no build step. Requires HTTPS.
  */
 (function () {
   'use strict';
 
   // ---------- constants ----------
-  const OBSERVER_KEY = 'fp_observer';
-  const LANG_KEY = 'fp_lang';
+  const APP_VERSION = '38';
+  const APP_NAME = 'Habitat/Footprint';
+  const LS = 'hf_';                                 // localStorage prefix (old app used fp_)
   const TRACK_MIN_SECONDS = 5;
   const TRACK_MIN_METERS = 5;
-  const DB_NAME = 'field-points';
-  const DB_VERSION = 3;
-  const YD_ROOT = 'IPEE/Habitat32';               // Yandex Disk folder
+  const DB_NAME = 'habitat-footprint';
+  const DB_VERSION = 1;
+  const OLD_DB_NAME = 'field-points';               // Habitat 32 (read-only import)
+  const YD_ROOT = 'IPEE/HabitatFootprint';         // Yandex Disk folder
   const YD_CLIENT_ID = '1a41c4a990134194996b23e022088a33'; // Yandex OAuth app "Habitat 32"
-  const SYNC_DEBOUNCE_MS = 150 * 1000;             // quiet period after points/photos before upload
-  const SYNC_TRACK_MS = 15 * 60 * 1000;            // track-only changes: at most every 15 min
+  const SYNC_DEBOUNCE_MS = 150 * 1000;
+  const SYNC_TRACK_MS = 15 * 60 * 1000;
   const SYNC_BACKOFF_MIN = [1, 2, 5, 10];
   const PREFETCH_ZOOMS = [15, 14, 13, 12, 11, 10];
   const PREFETCH_RADIUS_M = 2500;
   const PREFETCH_MAX = 600;
-  const CAM_FOV_H = 50;                            // approx. horizontal field of view of a phone camera in portrait, degrees
-  const MAX_SIDE = 1600;
+  const PREFETCH_MIN_INTERVAL = 30000;
+  const CAM_FOV_H = 50;
+  const MAX_SIDE = 4000;                            // longest side of a saved photo, px
+  const JPEG_Q = 0.92;
+  const VIEW_H_MAX = 20;                            // |pitch| <= 20° -> horizontal (habitat)
+  const VIEW_DOWN_MAX = -45;                        // pitch <= -45° -> from above (track or a chain of tracks)
+  const VIEW_UP_MIN = 45;                           // pitch >= 45° -> upwards (canopy)
+  const LVL_ROLL_OK = 2, LVL_NADIR_OK = 10;         // level turns green: horizon roll <= 2°, from above <= 10° from plumb
+  const FAV_HALF_LIFE_D = 3;
+  const CARD_CM = 5;
+
+  // ---------- localStorage (migrates fp_* values of Habitat 32 on first start) ----------
+  const lsGet = (k) => localStorage.getItem(LS + k);
+  const lsSet = (k, v) => localStorage.setItem(LS + k, v);
+  const lsDel = (k) => localStorage.removeItem(LS + k);
+  if (!lsGet('init')) {
+    for (const k of ['observer', 'lang', 'ytoken', 'tdtkey', 'region', 'basemap', 'lc', 'lc_op']) {
+      const v = localStorage.getItem('fp_' + k); if (v != null && lsGet(k) == null) lsSet(k, v);
+    }
+    lsSet('init', '1');
+  }
 
   // ---------- i18n ----------
   const I18N = window.H32_I18N || { ru: {}, zh: {} };
-  let lang = localStorage.getItem(LANG_KEY) || 'ru';
+  let lang = lsGet('lang') || 'ru';
   if (!I18N[lang]) lang = 'ru';
   function t(key, params) {
     let s = (I18N[lang] && I18N[lang][key]) || (I18N.ru && I18N.ru[key]) || key;
-    if (params) for (const k of Object.keys(params)) s = s.replace(new RegExp('\\{' + k + '\\}', 'g'), String(params[k]));
+    if (params) for (const k of Object.keys(params)) s = s.split('{' + k + '}').join(String(params[k]));
     return s;
   }
+  const tr = (key, params) => { const l = lang; lang = 'ru'; const s = t(key, params); lang = l; return s; }; // Russian (data files)
   function applyLang() {
     document.documentElement.lang = lang === 'zh' ? 'zh-CN' : 'ru';
     document.querySelectorAll('[data-i18n]').forEach((el) => { el.textContent = t(el.getAttribute('data-i18n')); });
@@ -46,6 +68,7 @@
   const pad = (n) => String(n).padStart(2, '0');
   function todayKey(d = new Date()) { return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`; }
   function fileDate(d = new Date()) { return `${pad(d.getDate())}-${pad(d.getMonth() + 1)}-${String(d.getFullYear()).slice(-2)}`; }
+  const dayDate = (dk) => new Date(dk + 'T12:00:00');
   function localDateTime(d) { return `${todayKey(d)} ${pad(d.getHours())}:${pad(d.getMinutes())}:${pad(d.getSeconds())}`; }
   function hm(ts) { const d = new Date(ts); return `${pad(d.getHours())}:${pad(d.getMinutes())}`; }
   function safeName(s) { return String(s || 'Observer').trim().replace(/[^\p{L}\p{N}_-]+/gu, '_').slice(0, 40) || 'Observer'; }
@@ -54,16 +77,35 @@
     const s = String(v);
     return /[",\n\r;]/.test(s) ? '"' + s.replace(/"/g, '""') + '"' : s;
   }
+  const num = (v, d) => (v == null || isNaN(v) ? '' : Number(v).toFixed(d));
   function xmlEsc(s) { return String(s ?? '').replace(/[<>&"']/g, (c) => ({ '<': '&lt;', '>': '&gt;', '&': '&amp;', '"': '&quot;', "'": '&apos;' }[c])); }
+  const esc = xmlEsc;
   function haversine(lat1, lon1, lat2, lon2) {
     const R = 6371000, toRad = (x) => (x * Math.PI) / 180;
     const dLat = toRad(lat2 - lat1), dLon = toRad(lon2 - lon1);
     const a = Math.sin(dLat / 2) ** 2 + Math.cos(toRad(lat1)) * Math.cos(toRad(lat2)) * Math.sin(dLon / 2) ** 2;
     return 2 * R * Math.asin(Math.sqrt(a));
   }
+  function bearing(lat1, lon1, lat2, lon2) {
+    const r = Math.PI / 180, y = Math.sin((lon2 - lon1) * r) * Math.cos(lat2 * r);
+    const x = Math.cos(lat1 * r) * Math.sin(lat2 * r) - Math.sin(lat1 * r) * Math.cos(lat2 * r) * Math.cos((lon2 - lon1) * r);
+    return ((Math.atan2(y, x) / r) + 360) % 360;
+  }
   function setStatus(msg, isError) { const el = $('status'); el.textContent = msg; el.style.color = isError ? '#ff8a80' : ''; }
+  function toast(msg, isError) {
+    const el = $('toast'); el.textContent = msg; el.classList.toggle('err', !!isError); el.classList.remove('hidden');
+    clearTimeout(toast.t); toast.t = setTimeout(() => el.classList.add('hidden'), 3200);
+  }
   function vibrate(ms) { try { navigator.vibrate && navigator.vibrate(ms); } catch (_) {} }
+  const fmt1 = (v) => (Math.round(v * 10) / 10).toLocaleString(lang === 'zh' ? 'zh-CN' : 'ru-RU', { minimumFractionDigits: 1, maximumFractionDigits: 1 });
+  const fmt1ru = (v) => (Math.round(v * 10) / 10).toFixed(1).replace('.', ',');
   const S = window.H32Sync;
+  const scripts = {};
+  function loadScript(src) {
+    if (!scripts[src]) scripts[src] = new Promise((res, rej) => { const s = document.createElement('script'); s.src = src; s.onload = res; s.onerror = () => { delete scripts[src]; rej(new Error('load ' + src)); }; document.head.appendChild(s); });
+    return scripts[src];
+  }
+  const idle = (fn, ms) => (window.requestIdleCallback ? requestIdleCallback(fn, { timeout: ms || 3000 }) : setTimeout(fn, 200));
 
   // ---------- IndexedDB ----------
   let db;
@@ -86,28 +128,43 @@
       req.onerror = () => reject(req.error);
     });
   }
-  function dbAdd(store, obj) {
+  function dbReq(store, mode, fn) {
     return new Promise((resolve, reject) => {
-      const r = db.transaction(store, 'readwrite').objectStore(store).add(obj);
+      const r = fn(db.transaction(store, mode).objectStore(store));
       r.onsuccess = () => resolve(r.result); r.onerror = () => reject(r.error);
     });
   }
-  function dbGetDay(store, observer, day) {
-    return new Promise((resolve, reject) => {
-      const r = db.transaction(store, 'readonly').objectStore(store).index('byDay').getAll(IDBKeyRange.only([observer, day]));
-      r.onsuccess = () => resolve(r.result.sort((a, b) => a.id - b.id)); r.onerror = () => reject(r.error);
-    });
-  }
-  function dbDeleteDay(store, observer, day) {
+  const dbAdd = (store, obj) => dbReq(store, 'readwrite', (s) => s.add(obj));
+  const dbPut = (store, obj) => dbReq(store, 'readwrite', (s) => s.put(obj));
+  const dbDel = (store, key) => dbReq(store, 'readwrite', (s) => s.delete(key));
+  const dbGetDay = (store, obs, dk) => dbReq(store, 'readonly', (s) => s.index('byDay').getAll(IDBKeyRange.only([obs, dk]))).then((a) => a.sort((x, y) => x.id - y.id));
+  function dbDeleteDay(store, obs, dk) {
     return new Promise((resolve, reject) => {
       const tx = db.transaction(store, 'readwrite');
-      const r = tx.objectStore(store).index('byDay').openCursor(IDBKeyRange.only([observer, day]));
+      const r = tx.objectStore(store).index('byDay').openCursor(IDBKeyRange.only([obs, dk]));
       r.onsuccess = () => { const c = r.result; if (c) { c.delete(); c.continue(); } };
       tx.oncomplete = () => resolve(); tx.onerror = () => reject(tx.error);
     });
   }
+  // distinct days with data for an observer (keys only, no blobs read)
+  async function listDays(obs) {
+    const set = new Set();
+    for (const store of ['points', 'track', 'photos']) {
+      await new Promise((resolve) => {
+        const r = db.transaction(store, 'readonly').objectStore(store).index('byDay').openKeyCursor(IDBKeyRange.bound([obs, ''], [obs, '\uffff']));
+        r.onsuccess = () => {
+          const c = r.result; if (!c) { resolve(); return; }
+          set.add(c.key[1]); c.continue([obs, c.key[1] + '\u0000']);
+        };
+        r.onerror = () => resolve();
+      });
+    }
+    return Array.from(set).sort().reverse();
+  }
+  const getMeta = (k) => S.getMeta(db, k).catch(() => null);
+  const putMeta = (k, v) => S.putMeta(db, k, v).catch(() => {});
 
-  // ---------- OPFS mirror (best effort) ----------
+  // ---------- OPFS mirror (best effort, debounced) ----------
   let opfsRoot = null;
   async function initOpfs() {
     try {
@@ -125,33 +182,38 @@
 
   // ---------- state ----------
   let observer = null;
-  let day = todayKey();
-  let points = [];
-  let track = [];
-  let photos = [];
+  const emptyDay = (dk) => ({ day: dk, points: [], track: [], photos: [] });
+  let T = emptyDay(todayKey());   // today (recording)
+  let V = T;                      // day shown on the map / in the list
+  let curSeg = 1;                 // current track segment of today
   let tracking = false;
   let watchId = null;
   let lastFix = null;
   let wakeLock = null;
   let firstFixCentered = false;
+  let draftSigns = [];            // signs of the point being recorded
 
-  // ---------- habitat database (generated habitats.js) ----------
-  const APP_VERSION = '37';
-  const DB = { regions: [], categories: [], classes: [], habitats: [], generated: '' };
+  // ---------- habitat + animal reference database (generated habitats.js) ----------
+  const DB = { regions: [], categories: [], classes: [], habitats: [], animals: [], sign_activities: [], sign_age: [], sign_count_ranges: [], generated: '' };
+  // ids may come from the xlsx as numbers and from data-* attributes as strings: key maps by String(id)
+  class IdMap extends Map { get(k) { return super.get(String(k)); } set(k, v) { return super.set(String(k), v); } has(k) { return super.has(String(k)); } }
+  const catById = new IdMap(), classById = new IdMap(), animalById = new IdMap(), actById = new IdMap(), ageById = new IdMap();
   function loadDbObject(obj) {
     if (!obj || !Array.isArray(obj.classes)) return false;
-    Object.assign(DB, { regions: obj.regions || [], categories: obj.categories || [], classes: obj.classes || [], habitats: obj.habitats || [], generated: obj.generated || '' });
+    for (const k of Object.keys(DB)) DB[k] = obj[k] || (k === 'generated' ? '' : []);
     catById.clear(); DB.categories.forEach((c) => catById.set(c.id, c));
     classById.clear(); DB.classes.forEach((c) => classById.set(c.id, c));
+    animalById.clear(); DB.animals.forEach((a) => animalById.set(a.id, a));
+    actById.clear(); DB.sign_activities.forEach((a) => actById.set(a.id, a));
+    ageById.clear(); DB.sign_age.forEach((a) => ageById.set(a.id, a));
     return true;
   }
-  const catById = new Map(), classById = new Map();
   loadDbObject(window.HABITAT_DB);
   function showVersion() {
     const g = DB.generated ? new Date(DB.generated) : null;
     $('verLabel').textContent = `v${APP_VERSION}` + (g && !isNaN(g) ? ` · ${t('db_short')} ${pad(g.getDate())}.${pad(g.getMonth() + 1)}.${g.getFullYear()}` : '');
   }
-  // Auto-update of the habitat database: fetch habitats.js from the network (SW passes it through), hot-swap, persist in IndexedDB.
+  // The app starts from the cached habitats.js (fast), then checks the network in the background and hot-swaps.
   let dbCheckAt = 0;
   async function refreshHabitatDb(force) {
     if (!navigator.onLine || (!force && Date.now() - dbCheckAt < 30 * 60000)) return;
@@ -164,34 +226,31 @@
       if (!obj || !Array.isArray(obj.classes)) return;
       if (obj.generated && obj.generated === DB.generated) return;
       loadDbObject(obj);
-      try { await S.putMeta(db, 'habitats_js', txt); } catch (_) {}
-      if (region && !DB.regions.some((r) => r.id === region)) { region = ''; localStorage.removeItem(REGION_KEY); }
+      putMeta('habitats_js', txt);
+      if (region && !DB.regions.some((r) => r.id === region)) { region = ''; lsDel('region'); }
       fillClasses(); showVersion();
       setStatus(t('db_updated', { d: $('verLabel').textContent }));
     } catch (_) {}
   }
   async function loadStoredDb() {
     try {
-      const txt = await S.getMeta(db, 'habitats_js');
+      const txt = await getMeta('habitats_js');
       if (!txt) return;
       const obj = new Function('window', txt + '; return window.HABITAT_DB;')({});
       if (obj && obj.generated && (!DB.generated || obj.generated > DB.generated)) loadDbObject(obj);
     } catch (_) {}
   }
   window.addEventListener('online', () => refreshHabitatDb(true));
-  const REGION_KEY = 'fp_region';
-  let region = localStorage.getItem(REGION_KEY) || '';
+  let region = lsGet('region') || '';
   if (region && !DB.regions.some((r) => r.id === region)) region = '';
   const regionById = (id) => DB.regions.find((r) => r.id === id);
   const L = (o) => (o ? (lang === 'zh' && o.zh ? o.zh : o.ru) : '');
-  // habitat option: { value, class, type, label, rec } — class-level entries plus region types
-  function habitatOptions() {
+  // habitat option: { value, cls, type, rec } — class-level entries plus region types
+  function habitatOptions(rid) {
     const out = [];
-    // Only what is described for the selected region: a class appears if its class row has data
-    // in this region and/or it has regional types; everything else is hidden.
     for (const c of DB.classes) {
-      const rec = DB.habitats.find((h) => h.region === region && h.class === c.id && h.type == null) || null;
-      const types = DB.habitats.filter((x) => x.region === region && x.class === c.id && x.type != null);
+      const rec = DB.habitats.find((h) => h.region === rid && h.class === c.id && h.type == null) || null;
+      const types = DB.habitats.filter((x) => x.region === rid && x.class === c.id && x.type != null);
       if (!rec && !types.length) continue;
       if (rec) out.push({ value: `c${c.id}`, cls: c, type: null, rec });
       for (const h of types) out.push({ value: `t${c.id}_${h.type}`, cls: c, type: h.type, rec: h });
@@ -199,19 +258,33 @@
     out.push({ value: 'c0', cls: { id: 0, cat: 0, ru: t('hab_other'), zh: t('hab_other') }, type: null, rec: null, other: true });
     return out;
   }
-  function habitatByValue(v) { return habitatOptions().find((o) => o.value === v) || null; }
+  const habitatByValue = (rid, v) => habitatOptions(rid).find((o) => o.value === v) || null;
+  function habValueOf(p) {
+    if (p.class_code === '' || p.class_code == null) return p.type_ru ? 'c0' : '';
+    return p.type_id !== '' && p.type_id != null ? `t${p.class_code}_${p.type_id}` : `c${p.class_code}`;
+  }
+  // habitat fields of a point record from (region, option)
+  function habFields(rid, o) {
+    const cls = o && !o.other ? o.cls : null, cat = cls ? catById.get(cls.cat) : null, rg = regionById(rid);
+    return {
+      region_id: rid || '', region_ru: rg ? rg.ru : '', region_zh: rg ? rg.zh : '',
+      cat_id: cat ? cat.id : '', cat_ru: cat ? cat.ru : '', cat_zh: cat ? cat.zh : '',
+      class_code: cls ? String(cls.id) : '', class_id: cls ? cls.id : '', class_ru: cls ? cls.ru : '', class_zh: cls ? cls.zh : '',
+      type_id: o && o.type != null ? o.type : '', type_ru: o && o.rec ? (o.rec.ru || '') : (o && o.other ? tr('hab_other') : ''), type_zh: o && o.rec ? (o.rec.zh || '') : ''
+    };
+  }
   function className(p) {
     if (p.type_ru || p.type_zh) return (lang === 'zh' && p.type_zh) || p.type_ru || p.type_zh;
     if (p.class_ru || p.class_zh) return (lang === 'zh' && p.class_zh) || p.class_ru || p.class_zh;
     return p.class_en || '';
   }
-  // region suggestion by coordinates (bbox from the regions sheet; nearest centre wins when boxes overlap)
+  function habitatCode(p) { return p.type_id !== '' && p.type_id != null ? `${p.class_code}.${p.type_id}` : (p.class_code || ''); }
   function regionsAt(lon, lat) {
     const hits = DB.regions.filter((r) => r.bbox && r.bbox.every((v) => v != null) && lon >= r.bbox[0] && lon <= r.bbox[2] && lat >= r.bbox[1] && lat <= r.bbox[3]);
     hits.sort((p, q) => Math.hypot(lon - (p.bbox[0] + p.bbox[2]) / 2, lat - (p.bbox[1] + p.bbox[3]) / 2) - Math.hypot(lon - (q.bbox[0] + q.bbox[2]) / 2, lat - (q.bbox[1] + q.bbox[3]) / 2));
     return hits;
   }
-  let regionHintDismissed = sessionStorage.getItem('fp_region_dismiss') || '';
+  let regionHintDismissed = sessionStorage.getItem('hf_region_dismiss') || '';
   function suggestRegion(pos) {
     const hits = regionsAt(pos.coords.longitude, pos.coords.latitude);
     if (!hits.length) return;
@@ -224,15 +297,15 @@
     $('regionHint').classList.remove('hidden');
   }
   function setRegion(id) {
-    region = id; localStorage.setItem(REGION_KEY, id);
+    region = id; lsSet('region', id);
     $('region').value = id; $('regionHint').classList.add('hidden');
     fillClasses();
   }
   $('regionYes').addEventListener('click', () => setRegion($('regionHint').dataset.region));
-  $('regionNo').addEventListener('click', () => { regionHintDismissed = $('regionHint').dataset.region; sessionStorage.setItem('fp_region_dismiss', regionHintDismissed); $('regionHint').classList.add('hidden'); });
+  $('regionNo').addEventListener('click', () => { regionHintDismissed = $('regionHint').dataset.region; sessionStorage.setItem('hf_region_dismiss', regionHintDismissed); $('regionHint').classList.add('hidden'); });
   $('region').addEventListener('change', () => setRegion($('region').value));
 
-  // ---------- compass ----------
+  // ---------- compass + level ----------
   const RUMBS = [
     { en: 'N', ru: 'С', zh: '北' }, { en: 'NE', ru: 'СВ', zh: '东北' }, { en: 'E', ru: 'В', zh: '东' }, { en: 'SE', ru: 'ЮВ', zh: '东南' },
     { en: 'S', ru: 'Ю', zh: '南' }, { en: 'SW', ru: 'ЮЗ', zh: '西南' }, { en: 'W', ru: 'З', zh: '西' }, { en: 'NW', ru: 'СЗ', zh: '西北' }
@@ -241,7 +314,6 @@
   const rumbLabel = (r) => (lang === 'zh' ? r.zh : r.ru);
   let heading = null, headingAt = 0, compassOn = false;
   const D2R = Math.PI / 180;
-  // W3C "compass heading of the device's back" for a phone held upright (portrait).
   function backHeading(alpha, beta, gamma) {
     const x = (beta || 0) * D2R, y = (gamma || 0) * D2R, z = (alpha || 0) * D2R;
     const cX = Math.cos(x), cY = Math.cos(y), cZ = Math.cos(z), sX = Math.sin(x), sY = Math.sin(y), sZ = Math.sin(z);
@@ -256,7 +328,30 @@
     else if (e.alpha != null && (e.absolute || e.type === 'deviceorientationabsolute')) h = backHeading(e.alpha, e.beta, e.gamma);
     if (h == null) return;
     heading = ((h % 360) + 360) % 360; headingAt = Date.now();
-    updateCompassUi();
+    scheduleCamUi();
+  }
+  // Level: "up" unit vector in device coordinates from beta/gamma (W3C DeviceOrientation, Z-X'-Y'').
+  // Camera (back) axis is -Z: pitch = asin(-u_z) (0 = horizontal, -90 = straight down); roll = horizon tilt in the frame.
+  let tilt = null, tiltAt = 0; // { pitch, roll, ux, uy, uz }
+  function onTilt(e) {
+    if (e.beta == null || e.gamma == null) return;
+    const b = e.beta * D2R, g = e.gamma * D2R;
+    const ux = -Math.cos(b) * Math.sin(g), uy = Math.sin(b), uz = Math.cos(b) * Math.cos(g);
+    const p = Math.asin(Math.max(-1, Math.min(1, -uz))) / D2R;
+    let r = Math.atan2(ux, uy) / D2R; r -= 90 * Math.round(r / 90); // landscape-held phone: tilt from the nearest side
+    const k = 0.35;
+    if (!tilt || Date.now() - tiltAt > 1000) tilt = { pitch: p, roll: r, ux, uy, uz };
+    else { tilt.pitch += k * (p - tilt.pitch); tilt.roll += k * (r - tilt.roll); tilt.ux += k * (ux - tilt.ux); tilt.uy += k * (uy - tilt.uy); tilt.uz += k * (uz - tilt.uz); }
+    tiltAt = Date.now();
+    scheduleCamUi();
+  }
+  const freshTilt = () => (tilt && Date.now() - tiltAt < 3000 ? { pitch: tilt.pitch, roll: tilt.roll, nadir: Math.acos(Math.max(-1, Math.min(1, tilt.uz))) / D2R } : null);
+  function viewOf(pitch) {
+    if (pitch == null) return '';
+    if (Math.abs(pitch) <= VIEW_H_MAX) return 'h';
+    if (pitch <= VIEW_DOWN_MAX) return 'down';
+    if (pitch >= VIEW_UP_MIN) return 'up';
+    return 'obl';
   }
   async function startCompass() {
     if (compassOn) return;
@@ -265,18 +360,22 @@
     } catch (_) {}
     if ('ondeviceorientationabsolute' in window) window.addEventListener('deviceorientationabsolute', onOrient, true);
     window.addEventListener('deviceorientation', onOrient, true);
+    window.addEventListener('deviceorientation', onTilt, true);
     compassOn = true;
     $('compassState').textContent = `${t('compass')}: …`;
   }
+  let camUiRaf = 0;
+  function scheduleCamUi() { if (!camUiRaf) camUiRaf = requestAnimationFrame(() => { camUiRaf = 0; updateCompassUi(); }); }
   function updateCompassUi() {
     $('compassState').textContent = heading == null ? `${t('compass')}: —` : `${t('compass')}: ${Math.round(heading)}° ${rumbLabel(rumbOf(heading))}`;
     if ($('camModal').classList.contains('hidden')) return;
     if (heading == null) { $('camRumb').firstChild.nodeValue = '—'; $('camRumbSub').textContent = compassOn ? t('cam_wait') : t('cam_none'); }
     else { $('camRumb').firstChild.nodeValue = rumbLabel(rumbOf(heading)); $('camRumbSub').textContent = `${Math.round(heading)}${t('cam_mag')}`; }
     $('roseDial').setAttribute('transform', `rotate(${heading == null ? 0 : -heading} 50 50)`);
-    drawCamOverlay();
+    drawCamOverlay(); drawLevel();
   }
-  // Vertical lines for the 8 rumbs + frames of photos already taken at this point (for overlap planning).
+
+  // Camera overlay: vertical lines for the 8 rumbs + frames of photos already taken at this point.
   function drawCamOverlay() {
     const svg = $('camOverlay');
     const W = svg.clientWidth || window.innerWidth, H = svg.clientHeight || window.innerHeight;
@@ -285,28 +384,58 @@
     const pxPerDeg = W / CAM_FOV_H;
     const diff = (a) => ((a - heading + 540) % 360) - 180;
     let s = '';
-    const p = selectedPoint();
-    const taken = p ? photos.filter((x) => x.point_id === p.id && x.heading_deg != null) : [];
+    const taken = cam.point ? cam.dd.photos.filter((x) => x.point_id === cam.point.id && x.heading_deg != null && x.view !== 'down') : [];
     taken.forEach((ph, i) => {
       const d = diff(ph.heading_deg);
       if (Math.abs(d) > CAM_FOV_H + 5) return;
       const cx = W / 2 + d * pxPerDeg, half = W / 2, inset = 135 + (i % 5) * 14;
       const x1 = Math.max(2, cx - half), x2 = Math.min(W - 2, cx + half);
       if (x2 - x1 < 4) return;
-      s += `<rect x="${x1}" y="${inset}" width="${x2 - x1}" height="${H - inset * 2}" fill="rgba(255,213,79,0.10)" stroke="#ffd54f" stroke-width="2" stroke-dasharray="8 5"/>`;
-      s += `<text x="${(x1 + x2) / 2}" y="${inset + 18}" fill="#ffd54f" font-size="14" font-weight="700" text-anchor="middle">#${ph.seq} · ${Math.round(ph.heading_deg)}°</text>`;
+      s += `<rect x="${x1}" y="${inset}" width="${x2 - x1}" height="${H - inset * 2}" fill="rgba(255,213,79,0.08)" stroke="#ffd54f" stroke-width="2" stroke-dasharray="8 5"/>`;
+      s += `<text x="${(x1 + x2) / 2}" y="${inset + 18}" fill="#ffd54f" font-size="14" font-weight="700" text-anchor="middle">${t('ph_no')}${ph.seq} · ${Math.round(ph.heading_deg)}°</text>`;
     });
     for (let k = 0; k < 8; k++) {
       const a = k * 45, d = diff(a);
       if (Math.abs(d) > CAM_FOV_H / 2 + 3) continue;
       const x = W / 2 + d * pxPerDeg;
       const col = k === 0 ? '#e53935' : '#ffffff';
-      s += `<line x1="${x}" y1="0" x2="${x}" y2="${H}" stroke="${col}" stroke-width="${k === 0 ? 3 : 2}" stroke-opacity="0.85"/>`;
-      s += `<text x="${x}" y="${H / 2 - 22}" fill="${col}" font-size="22" font-weight="800" text-anchor="middle" stroke="#000" stroke-width="0.6">${rumbLabel(RUMBS[k])}</text>`;
-      s += `<text x="${x}" y="${H / 2 + 26}" fill="#fff" font-size="13" text-anchor="middle" stroke="#000" stroke-width="0.4">${a}°</text>`;
+      s += `<line x1="${x}" y1="0" x2="${x}" y2="${H}" stroke="${col}" stroke-width="${k === 0 ? 3 : 2}" stroke-opacity="0.7"/>`;
+      s += `<text x="${x}" y="${H * 0.3}" fill="${col}" font-size="22" font-weight="800" text-anchor="middle" stroke="#000" stroke-width="0.6">${rumbLabel(RUMBS[k])}</text>`;
+      s += `<text x="${x}" y="${H * 0.3 + 20}" fill="#fff" font-size="13" text-anchor="middle" stroke="#000" stroke-width="0.4">${a}°</text>`;
     }
-    // centre crosshair
-    s += `<circle cx="${W / 2}" cy="${H / 2}" r="13" fill="none" stroke="rgba(255,255,255,0.85)" stroke-width="2"/>`;
+    svg.innerHTML = s;
+  }
+  // Level: moving horizon line vs fixed centre ticks (habitat), bubble (looking down at a track).
+  function viewLabel(v, ru) { const f = ru ? tr : t; return v ? f('view_' + v) : f('view_none'); }
+  function drawLevel() {
+    const svg = $('camLevel');
+    const W = svg.clientWidth || window.innerWidth, H = svg.clientHeight || window.innerHeight;
+    svg.setAttribute('viewBox', `0 0 ${W} ${H}`);
+    const tl = freshTilt();
+    const badge = $('camView');
+    if (!tl) { svg.innerHTML = ''; badge.textContent = t('lvl_none'); badge.className = 'viewbadge'; return; }
+    const v = viewOf(tl.pitch), cx = W / 2, cy = H / 2;
+    let s = '', ok = false;
+    if (v === 'down') {
+      const R = Math.min(W, H) * 0.17, k = R / Math.sin(20 * D2R);
+      let bx = tilt.ux * k, by = -tilt.uy * k; const m = Math.hypot(bx, by); if (m > R * 1.3) { bx *= R * 1.3 / m; by *= R * 1.3 / m; }
+      ok = tl.nadir <= LVL_NADIR_OK;
+      const col = ok ? '#66bb6a' : '#ffd54f';
+      s += `<circle cx="${cx}" cy="${cy}" r="${R}" fill="none" stroke="#fff" stroke-opacity=".8" stroke-width="2"/><circle cx="${cx}" cy="${cy}" r="${R * 0.28}" fill="none" stroke="#fff" stroke-opacity=".8" stroke-width="2"/>`;
+      s += `<line x1="${cx - R * 1.15}" y1="${cy}" x2="${cx - R * 0.35}" y2="${cy}" stroke="#fff" stroke-opacity=".6"/><line x1="${cx + R * 0.35}" y1="${cy}" x2="${cx + R * 1.15}" y2="${cy}" stroke="#fff" stroke-opacity=".6"/>`;
+      s += `<circle cx="${cx + bx}" cy="${cy + by}" r="${R * 0.22}" fill="${col}" fill-opacity=".75" stroke="#000" stroke-opacity=".5"/>`;
+      badge.textContent = `${t('view_down')} · ${t('lvl_dev')} ${Math.round(tl.nadir)}°`;
+    } else {
+      const ang = Math.atan2(tilt.ux, tilt.uy) / D2R;
+      const dy = Math.max(-H / 2, Math.min(H / 2, tl.pitch * (H / 65)));
+      ok = v === 'h' && Math.abs(tl.roll) <= LVL_ROLL_OK && Math.abs(tl.pitch) <= 3;
+      const col = ok ? '#66bb6a' : (Math.abs(tl.roll) <= LVL_ROLL_OK ? '#9ccc65' : '#ffd54f');
+      s += `<line x1="${cx - 70}" y1="${cy}" x2="${cx - 30}" y2="${cy}" stroke="#fff" stroke-width="3"/><line x1="${cx + 30}" y1="${cy}" x2="${cx + 70}" y2="${cy}" stroke="#fff" stroke-width="3"/>`;
+      s += `<g transform="translate(${cx} ${cy + dy}) rotate(${ang})"><line x1="${-W}" y1="0" x2="${W}" y2="0" stroke="${col}" stroke-width="2.5" stroke-dasharray="${ok ? '0' : '14 8'}"/></g>`;
+      const sp = (x) => (x > 0 ? '+' : '') + Math.round(x);
+      badge.textContent = `${viewLabel(v)} · ${t('lvl_pitch')} ${sp(tl.pitch)}° · ${t('lvl_roll')} ${Math.abs(Math.round(tl.roll))}°`;
+    }
+    badge.className = 'viewbadge' + (ok ? ' ok' : '');
     svg.innerHTML = s;
   }
 
@@ -314,7 +443,17 @@
   const pointSource = new ol.source.Vector();
   const trackSource = new ol.source.Vector();
   const posSource = new ol.source.Vector();
-  const pointStyle = new ol.style.Style({ image: new ol.style.Circle({ radius: 7, fill: new ol.style.Fill({ color: '#43a047' }), stroke: new ol.style.Stroke({ color: '#ffffff', width: 2 }) }) });
+  const ptStyles = new Map();
+  function pointStyle(f) {
+    const p = f.get('point'), key = `${p.point_no}|${p.coords_edited ? 1 : 0}|${p.signs && p.signs.length ? 1 : 0}`;
+    if (!ptStyles.has(key)) {
+      ptStyles.set(key, new ol.style.Style({
+        image: new ol.style.Circle({ radius: 10, fill: new ol.style.Fill({ color: p.signs && p.signs.length ? '#8d6e63' : '#43a047' }), stroke: new ol.style.Stroke({ color: p.coords_edited ? '#ffd54f' : '#ffffff', width: 2 }) }),
+        text: new ol.style.Text({ text: String(p.point_no ?? ''), font: 'bold 10px system-ui,sans-serif', fill: new ol.style.Fill({ color: '#fff' }) })
+      }));
+    }
+    return ptStyles.get(key);
+  }
   const trackStyle = new ol.style.Style({ stroke: new ol.style.Stroke({ color: '#1976d2', width: 3 }) });
   const posStyle = (f) => f.get('kind') === 'acc'
     ? new ol.style.Style({ fill: new ol.style.Fill({ color: 'rgba(25,118,210,0.15)' }), stroke: new ol.style.Stroke({ color: 'rgba(25,118,210,0.6)', width: 1 }) })
@@ -322,19 +461,19 @@
 
   const OSM_URL = 'https://tile.openstreetmap.org/{z}/{x}/{y}.png';
   const SAT_URL = 'https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}';
-  // 天地图 (Tianditu): Web Mercator tiles, CGCS2000 ≈ WGS 84 (no GCJ-02 offset). Single host t0 so the offline cache is hit consistently.
   const TDT_URL = (layer) => `https://t0.tianditu.gov.cn/DataServer?T=${layer}&x={x}&y={y}&l={z}&tk={tk}`;
-  let tdtKey = localStorage.getItem('fp_tdtkey') || '';
+  let tdtKey = lsGet('tdtkey') || '';
   const tdtUrl = (layer) => TDT_URL(layer).replace('{tk}', tdtKey);
-  const osmLayer = new ol.layer.Tile({ source: new ol.source.OSM({ url: OSM_URL, crossOrigin: 'anonymous' }) });
-  const satLayer = new ol.layer.Tile({ visible: false, source: new ol.source.XYZ({ url: SAT_URL, attributions: 'Imagery © Esri, Maxar, Earthstar Geographics', maxZoom: 19, crossOrigin: 'anonymous' }) });
+  const osmSrc = new ol.source.OSM({ url: OSM_URL, crossOrigin: 'anonymous' });
+  const satSrc = new ol.source.XYZ({ url: SAT_URL, attributions: 'Imagery © Esri, Maxar, Earthstar Geographics', maxZoom: 19, crossOrigin: 'anonymous' });
+  const osmLayer = new ol.layer.Tile({ source: osmSrc });
+  const satLayer = new ol.layer.Tile({ visible: false, source: satSrc });
   const tdtSrc = (layer) => new ol.source.XYZ({ url: tdtUrl(layer), attributions: '© 天地图 GS(2024)1140号', maxZoom: 18 });
   const tdtVecLayer = new ol.layer.Tile({ visible: false, source: tdtSrc('vec_w') });
-  const tdtCvaLayer = new ol.layer.Tile({ visible: false, source: tdtSrc('cva_w') });   // labels for the vector map
+  const tdtCvaLayer = new ol.layer.Tile({ visible: false, source: tdtSrc('cva_w') });
   const tdtImgLayer = new ol.layer.Tile({ visible: false, source: tdtSrc('img_w') });
-  const tdtCiaLayer = new ol.layer.Tile({ visible: false, source: tdtSrc('cia_w') });   // labels for imagery
-  // Land-cover overlays streamed on the fly (each server renders its own official palette)
-  const PC_WC2021 = '940d56fc80d1d9dc292442a5ab8bcfee'; // Planetary Computer mosaic: esa-worldcover, datetime 2021
+  const tdtCiaLayer = new ol.layer.Tile({ visible: false, source: tdtSrc('cia_w') });
+  const PC_WC2021 = '940d56fc80d1d9dc292442a5ab8bcfee';
   const LC_DEFS = {
     wc: { name: 'ESA WorldCover 2021, 10 m', minZoom: 8, years: null,
       attr: '© ESA WorldCover 2021 (Copernicus Sentinel data) · Microsoft Planetary Computer',
@@ -366,9 +505,9 @@
     const a = Date.UTC(yr, 0, 1), b = Date.UTC(yr, 11, 31, 23, 59, 59);
     return `https://ic.imagery1.arcgis.com/arcgis/rest/services/Sentinel2_10m_LandCover/ImageServer/exportImage?bbox=${ex.map((v) => v.toFixed(2)).join(',')}&bboxSR=3857&imageSR=3857&size=256,256&format=png&transparent=true&time=${a},${b}&f=image`;
   }
-  let lcMode = localStorage.getItem('fp_lc'); if (lcMode === '1') lcMode = 'wc'; if (!LC_DEFS[lcMode]) lcMode = 'off';
-  let lcOpacity = Number(localStorage.getItem('fp_lc_op') || 60);
-  const lcYear = (id) => Number(localStorage.getItem('fp_lc_year_' + id) || LC_DEFS[id].defYear);
+  let lcMode = lsGet('lc'); if (lcMode === '1') lcMode = 'wc'; if (!LC_DEFS[lcMode]) lcMode = 'off';
+  let lcOpacity = Number(lsGet('lc_op') || 60);
+  const lcYear = (id) => Number(lsGet('lc_year_' + id) || LC_DEFS[id].defYear);
   const lcLayer = new ol.layer.Tile({ visible: false, opacity: lcOpacity / 100 });
   let lcErr = 0, lcOk = 0;
   function makeLcSource() {
@@ -397,8 +536,8 @@
       ys.innerHTML = o; ys.classList.remove('hidden');
     } else ys.classList.add('hidden');
     $('lcLegend').innerHTML = d.legend.map(([v, c, ru, zh]) => `<div><i style="background:${c}"></i><span>${v} ${lang === 'zh' ? zh : ru}</span></div>`).join('');
-    $('lcLegend').classList.toggle('collapsed', localStorage.getItem('fp_lc_leg') === '0');
-    $('lcLegendToggle').textContent = localStorage.getItem('fp_lc_leg') === '0' ? '▸' : '▾';
+    $('lcLegend').classList.toggle('collapsed', lsGet('lc_leg') === '0');
+    $('lcLegendToggle').textContent = lsGet('lc_leg') === '0' ? '▸' : '▾';
   }
   function applyLc() {
     lcErr = 0; lcOk = 0;
@@ -410,7 +549,7 @@
     $('lcPanel').classList.toggle('hidden', lcMode === 'off'); $('lcOpacity').value = lcOpacity; renderLcLegend(); showLcState();
   }
   const BASEMAPS = ['osm', 'sat', 'tdt_vec', 'tdt_img'];
-  let basemap = localStorage.getItem('fp_basemap') || 'osm';
+  let basemap = lsGet('basemap') || 'osm';
   if (!BASEMAPS.includes(basemap)) basemap = 'osm';
   function refreshTdtSources() {
     tdtVecLayer.setSource(tdtSrc('vec_w')); tdtCvaLayer.setSource(tdtSrc('cva_w'));
@@ -426,7 +565,7 @@
   }
   function setBasemap(bm) {
     if (bm.startsWith('tdt') && !tdtKey) { setStatus(t('tdt_nokey'), true); showQr(); return; }
-    basemap = bm; localStorage.setItem('fp_basemap', bm); applyBasemap(); prefetchTiles();
+    basemap = bm; lsSet('basemap', bm); applyBasemap(); prefetchTiles(true);
   }
   const map = new ol.Map({
     target: 'map',
@@ -437,11 +576,11 @@
   $('baseToggle').addEventListener('click', () => { $('lcMenu').classList.add('hidden'); $('baseMenu').classList.toggle('hidden'); });
   $('lcToggle').addEventListener('click', () => { $('baseMenu').classList.add('hidden'); $('lcMenu').classList.toggle('hidden'); });
   document.querySelectorAll('#lcMenu button').forEach((b) => b.addEventListener('click', () => {
-    $('lcMenu').classList.add('hidden'); lcMode = b.dataset.lc; localStorage.setItem('fp_lc', lcMode); applyLc();
+    $('lcMenu').classList.add('hidden'); lcMode = b.dataset.lc; lsSet('lc', lcMode); applyLc();
   }));
-  $('lcYear').addEventListener('change', () => { localStorage.setItem('fp_lc_year_' + lcMode, $('lcYear').value); applyLc(); });
-  $('lcOpacity').addEventListener('input', () => { lcOpacity = Number($('lcOpacity').value); localStorage.setItem('fp_lc_op', String(lcOpacity)); lcLayer.setOpacity(lcOpacity / 100); });
-  $('lcLegendToggle').addEventListener('click', () => { localStorage.setItem('fp_lc_leg', localStorage.getItem('fp_lc_leg') === '0' ? '1' : '0'); renderLcLegend(); });
+  $('lcYear').addEventListener('change', () => { lsSet('lc_year_' + lcMode, $('lcYear').value); applyLc(); });
+  $('lcOpacity').addEventListener('input', () => { lcOpacity = Number($('lcOpacity').value); lsSet('lc_op', String(lcOpacity)); lcLayer.setOpacity(lcOpacity / 100); });
+  $('lcLegendToggle').addEventListener('click', () => { lsSet('lc_leg', lsGet('lc_leg') === '0' ? '1' : '0'); renderLcLegend(); });
   map.getView().on('change:resolution', showLcState);
   applyLc();
   document.querySelectorAll('#baseMenu button').forEach((b) => b.addEventListener('click', () => { $('baseMenu').classList.add('hidden'); setBasemap(b.dataset.bm); }));
@@ -453,49 +592,57 @@
   });
 
   const popupEl = $('popup');
-  const popup = new ol.Overlay({ element: popupEl, positioning: 'bottom-center', stopEvent: false });
+  const popup = new ol.Overlay({ element: popupEl, positioning: 'bottom-center', stopEvent: true });
   map.addOverlay(popup);
   map.on('singleclick', (evt) => {
     let hit = null;
     map.forEachFeatureAtPixel(evt.pixel, (f) => { if (f.get('point')) { hit = f; return true; } }, { hitTolerance: 8 });
     if (!hit) { popupEl.classList.add('hidden'); return; }
     const p = hit.get('point');
-    const nph = photos.filter((x) => x.point_id === p.id).length;
-    popupEl.innerHTML = `<b>#${p.id} · ${xmlEsc(habitatCode(p))}</b><br>${xmlEsc(className(p))}<br>${xmlEsc(p.time_local)}${p.description ? '<br><i>' + xmlEsc(p.description) + '</i>' : ''}${nph ? `<br>📷 ${nph}` : ''}`;
-    $('photoPoint').value = String(p.id);
-    refreshPhotoUi();
+    const nph = V.photos.filter((x) => x.point_id === p.id).length, ns = (p.signs || []).length;
+    popupEl.innerHTML = `<b>${t('pt_no')}${p.point_no} · ${esc(habitatCode(p))}</b><br>${esc(className(p))}<br>${esc(p.time_local)}${p.description ? '<br><i>' + esc(p.description) + '</i>' : ''}${nph ? `<br>📷 ${nph}` : ''}${ns ? ` · 🐾 ${ns}` : ''}<br><button type="button" class="popbtn">✎ ${esc(t('edit'))}</button>`;
+    popupEl.querySelector('.popbtn').addEventListener('click', () => { popupEl.classList.add('hidden'); openEdit(p.id); });
+    if (V === T) { $('photoPoint').value = String(p.id); refreshPhotoUi(); }
     popupEl.classList.remove('hidden');
     popup.setPosition(hit.getGeometry().getCoordinates());
   });
 
+  function pointFeature(p) { const f = new ol.Feature(new ol.geom.Point(ol.proj.fromLonLat([p.longitude, p.latitude]))); f.set('point', p); return f; }
   function redrawPoints() {
     pointSource.clear();
-    for (const p of points) { const f = new ol.Feature(new ol.geom.Point(ol.proj.fromLonLat([p.longitude, p.latitude]))); f.set('point', p); pointSource.addFeature(f); }
-    $('pointCount').textContent = `${t('points_today')}: ${points.length}`;
+    pointSource.addFeatures(V.points.map(pointFeature));
+    renderPointList();
+  }
+  function trackSegments(track) {
+    const segs = new Map();
+    for (const v of track) { const k = v.seg || 1; if (!segs.has(k)) segs.set(k, []); segs.get(k).push(v); }
+    return Array.from(segs.keys()).sort((a, b) => a - b).map((k) => segs.get(k));
   }
   function redrawTrack() {
     trackSource.clear();
-    if (track.length >= 2) trackSource.addFeature(new ol.Feature(new ol.geom.LineString(track.map((v) => ol.proj.fromLonLat([v.longitude, v.latitude])))));
-    $('trackStats').textContent = `${t('track_lbl')}: ${track.length}`;
+    const lines = trackSegments(V.track).filter((s) => s.length >= 2).map((s) => s.map((v) => ol.proj.fromLonLat([v.longitude, v.latitude])));
+    if (lines.length) trackSource.addFeature(new ol.Feature(new ol.geom.MultiLineString(lines)));
+    const nseg = trackSegments(T.track).length;
+    $('trackStats').textContent = `${t('track_lbl')}: ${T.track.length}${nseg > 1 ? ` · ${t('seg_lbl')}: ${nseg}` : ''}`;
   }
-  function pointLabel(p) { return `#${p.id} · ${habitatCode(p)} · ${p.time_local}`; }
+  function pointLabel(p) { return `${t('pt_no')}${p.point_no} · ${habitatCode(p)} · ${p.time_local}`; }
   function refreshPhotoUi(selectId) {
     const sel = $('photoPoint');
     const prev = selectId != null ? String(selectId) : sel.value;
     sel.innerHTML = '';
-    if (!points.length) sel.innerHTML = `<option value="">${t('record_first')}</option>`;
+    if (!T.points.length) sel.innerHTML = `<option value="">${t('record_first')}</option>`;
     else {
-      for (const p of points) {
+      for (const p of T.points) {
         const o = document.createElement('option'); o.value = String(p.id);
-        const n = photos.filter((x) => x.point_id === p.id).length;
+        const n = T.photos.filter((x) => x.point_id === p.id).length;
         o.textContent = pointLabel(p) + (n ? ` · 📷${n}` : ''); sel.appendChild(o);
       }
-      sel.value = points.some((p) => String(p.id) === prev) ? prev : String(points[points.length - 1].id);
+      sel.value = T.points.some((p) => String(p.id) === prev) ? prev : String(T.points[T.points.length - 1].id);
     }
-    $('takePhoto').disabled = !points.length;
+    $('takePhoto').disabled = !T.points.length;
     const pid = Number(sel.value);
-    const nPt = photos.filter((x) => x.point_id === pid).length;
-    $('photoCount').textContent = `${t('photos_today')}: ${photos.length}${points.length ? ` · ${t('photos_point')}: ${nPt}` : ''}`;
+    const nPt = T.photos.filter((x) => x.point_id === pid).length;
+    $('photoCount').textContent = `${t('photos_today')}: ${T.photos.length}${T.points.length ? ` · ${t('photos_point')}: ${nPt}` : ''}`;
   }
   $('photoPoint').addEventListener('change', () => refreshPhotoUi());
 
@@ -506,30 +653,79 @@
     const dot = new ol.Feature(new ol.geom.Point(c)); dot.set('kind', 'pos'); posSource.addFeature(dot);
   }
 
-  // ---------- offline tile prefetch (zoom 10–15, view + 2.5 km around centre) ----------
+  // ---------- days and point list ----------
+  let daysCache = [];
+  async function refreshDays() {
+    if (!observer) return;
+    daysCache = await listDays(observer);
+    if (!daysCache.includes(T.day)) daysCache.unshift(T.day);
+    const sel = $('daySel');
+    sel.innerHTML = daysCache.map((d) => `<option value="${d}">${d === T.day ? t('today') + ' · ' : ''}${d}</option>`).join('');
+    sel.value = V.day;
+  }
+  async function loadDayData(dk) {
+    const dd = emptyDay(dk);
+    [dd.points, dd.track, dd.photos] = await Promise.all([dbGetDay('points', observer, dk), dbGetDay('track', observer, dk), dbGetDay('photos', observer, dk)]);
+    return dd;
+  }
+  const dataOf = (dk) => (dk === T.day ? T : dk === V.day ? V : null);
+  async function viewDay(dk) {
+    popupEl.classList.add('hidden');
+    V = dk === T.day ? T : await loadDayData(dk);
+    $('daySel').value = dk;
+    $('dayBanner').classList.toggle('hidden', V === T);
+    $('dayBanner').textContent = V === T ? '' : t('day_past', { d: dk });
+    redrawPoints(); redrawTrack();
+    if (V !== T) {
+      const fs = pointSource.getFeatures().concat(trackSource.getFeatures());
+      if (fs.length) { let ex = ol.extent.boundingExtent([]); fs.forEach((f) => { ex = ol.extent.extend(ex, f.getGeometry().getExtent()); }); map.getView().fit(ol.extent.buffer(ex, 200), { maxZoom: 16, padding: [30, 30, 30, 30], duration: 300 }); }
+    }
+  }
+  $('daySel').addEventListener('change', () => viewDay($('daySel').value));
+  function signsShort(p) {
+    return (p.signs || []).map((s) => { const a = animalById.get(s.animal_id); return a ? L(a) : s.animal_id; }).filter((v, i, arr) => arr.indexOf(v) === i).join(', ');
+  }
+  function renderPointList() {
+    const box = $('ptList');
+    $('pointCount').textContent = `${V === T ? t('points_today') : t('points_day')}: ${V.points.length}`;
+    if (!V.points.length) { box.innerHTML = `<p class="tiny">${esc(t('no_points'))}</p>`; return; }
+    box.innerHTML = V.points.slice().reverse().map((p) => {
+      const nph = V.photos.filter((x) => x.point_id === p.id).length, ss = signsShort(p);
+      return `<button type="button" class="ptrow" data-id="${p.id}"><span class="no">${p.point_no}</span><span class="tx"><b>${esc(habitatCode(p) || '—')}</b> ${esc(className(p))}<small>${esc(p.time_local)}${nph ? ` · 📷${nph}` : ''}${ss ? ` · 🐾 ${esc(ss)}` : ''}${p.description ? ` · ${esc(p.description)}` : ''}${p.coords_edited ? ` · <em>${esc(t('moved'))}</em>` : ''}${p.edited_utc ? ` · ${esc(t('edited'))}` : ''}</small></span><span class="go">✎</span></button>`;
+    }).join('');
+    box.querySelectorAll('.ptrow').forEach((b) => b.addEventListener('click', () => openEdit(Number(b.dataset.id))));
+  }
+
+  // ---------- offline tile prefetch (zoom 10–15, view + 2.5 km around centre), throttled, run when idle ----------
   const tileGrid = ol.tilegrid.createXYZ({ maxZoom: 19 });
-  let prefetchRun = 0;
-  async function prefetchTiles() {
-    if (!navigator.onLine || !('caches' in window)) return;
+  let prefetchRun = 0, prefetchAt = 0, prefetchCenter = null;
+  const tileKnown = new Set();
+  function prefetchTiles(force) {
+    if (!navigator.onLine || !('caches' in window) || !observer) return;
+    const center = map.getView().getCenter();
+    if (!force && Date.now() - prefetchAt < PREFETCH_MIN_INTERVAL && prefetchCenter && Math.hypot(center[0] - prefetchCenter[0], center[1] - prefetchCenter[1]) < 1000) return;
+    prefetchAt = Date.now(); prefetchCenter = center;
+    idle(() => runPrefetch(center), 4000);
+  }
+  async function runPrefetch(center) {
     const my = ++prefetchRun;
     const view = map.getView();
-    const center = view.getCenter();
     const lat = ol.proj.toLonLat(center)[1];
-    const r = PREFETCH_RADIUS_M / Math.cos(lat * D2R); // ground metres -> Web Mercator units
+    const r = PREFETCH_RADIUS_M / Math.cos(lat * D2R);
     const ext = ol.extent.extend(view.calculateExtent(map.getSize()), [center[0] - r, center[1] - r, center[0] + r, center[1] + r]);
     const tpls = basemap.startsWith('tdt') && tdtKey ? [tdtUrl('img_w'), tdtUrl('cia_w'), tdtUrl('vec_w'), tdtUrl('cva_w')] : [OSM_URL, SAT_URL];
     const urls = [];
     for (const z of PREFETCH_ZOOMS) {
-      const tr = tileGrid.getTileRangeForExtentAndZ(ext, z);
-      for (let x = tr.minX; x <= tr.maxX; x++) for (let y = tr.minY; y <= tr.maxY; y++) {
-        for (const tpl of tpls) urls.push(tpl.replace('{z}', z).replace('{x}', x).replace('{y}', y));
+      const tr2 = tileGrid.getTileRangeForExtentAndZ(ext, z);
+      for (let x = tr2.minX; x <= tr2.maxX; x++) for (let y = tr2.minY; y <= tr2.maxY; y++) {
+        for (const tpl of tpls) { const u = tpl.replace('{z}', z).replace('{x}', x).replace('{y}', y); if (!tileKnown.has(u)) urls.push(u); }
       }
     }
     if (urls.length > PREFETCH_MAX) urls.length = PREFETCH_MAX;
+    if (!urls.length) return;
     const cache = await caches.open('fp-tiles');
     const missing = [];
-    for (const u of urls) if (!(await cache.match(u))) missing.push(u);
-    if (my !== prefetchRun) return;
+    for (const u of urls) { if (my !== prefetchRun) return; if (await cache.match(u)) tileKnown.add(u); else missing.push(u); }
     let done = 0;
     const total = missing.length;
     const show = () => { $('tileState').textContent = total ? t('tiles', { a: done, b: total }) : ''; };
@@ -537,83 +733,118 @@
     const worker = async () => {
       while (missing.length && my === prefetchRun && navigator.onLine) {
         const u = missing.shift();
-        try { const res = await fetch(u, { mode: u.includes('tianditu') ? 'no-cors' : 'cors' }); if (res.ok || res.type === 'opaque') await cache.put(u, res); } catch (_) {}
+        try { const res = await fetch(u, { mode: u.includes('tianditu') ? 'no-cors' : 'cors' }); if (res.ok || res.type === 'opaque') { await cache.put(u, res); tileKnown.add(u); } } catch (_) {}
         done++; if (done % 5 === 0 || done === total) show();
       }
     };
-    await Promise.all([worker(), worker(), worker(), worker()]);
+    await Promise.all([worker(), worker(), worker()]);
     if (my === prefetchRun) setTimeout(() => { $('tileState').textContent = ''; }, 2500);
   }
   map.on('moveend', () => { if (map.getView().getZoom() >= 9) prefetchTiles(); });
-  window.addEventListener('online', () => prefetchTiles());
+  window.addEventListener('online', () => prefetchTiles(true));
 
-  // ---------- file builders ----------
-  function fileBase() { return `${safeName(observer)}-${fileDate(new Date(day + 'T12:00:00'))}`; }
-  function habitatCode(p) { return p.type_id !== '' && p.type_id != null ? `${p.class_code}.${p.type_id}` : (p.class_code || ''); }
-  function buildCsv() {
-    const header = ['observer', 'date_local', 'time_local', 'datetime_utc', 'region_id', 'region_ru', 'category_id', 'category_ru', 'class_id', 'class_ru', 'class_zh', 'type_id', 'type_ru', 'type_zh', 'habitat_code', 'description', 'latitude', 'longitude', 'altitude_m', 'accuracy_m', 'n_photos'];
+  // ---------- file builders (per day) ----------
+  const fileBase = (dk) => `${safeName(observer)}-${fileDate(dayDate(dk))}`;
+  const dayDir = (dk) => `${YD_ROOT}/${safeName(observer)}/${fileDate(dayDate(dk))}`;
+  function countLabel(s) {
+    if (s.count_min == null && s.count_max == null) return '';
+    if (s.count_max == null || s.count_min === s.count_max) return String(s.count_min);
+    return `${s.count_min}–${s.count_max}`;
+  }
+  function signText(s, ru) {
+    const a = animalById.get(s.animal_id), act = actById.get(s.activity_id), age = ageById.get(s.age_id);
+    const nm = a ? (ru || lang !== 'zh' ? a.ru : (a.zh || a.ru)) : s.animal_id;
+    const an = act ? (ru || lang !== 'zh' ? act.ru : (act.zh || act.ru)) : (s.activity_id || '');
+    const ag = age ? (ru || lang !== 'zh' ? (age.s_ru || age.ru) : (age.s_zh || age.zh || age.ru)) : '';
+    const c = countLabel(s);
+    return `${nm}: ${an.toLowerCase()}${c ? ' ×' + c : ''}${ag ? ', ' + ag : ''}`;
+  }
+  const signsSummary = (p, ru) => (p.signs || []).map((s) => signText(s, ru)).join('; ');
+  function buildCsv(dd) {
+    const header = ['point_no', 'observer', 'date_local', 'time_local', 'datetime_utc', 'region_id', 'region_ru', 'category_id', 'category_ru', 'class_id', 'class_ru', 'class_zh', 'type_id', 'type_ru', 'type_zh', 'habitat_code', 'description', 'latitude', 'longitude', 'altitude_m', 'accuracy_m', 'coords_edited', 'edited_utc', 'n_photos', 'n_signs', 'signs_summary'];
     const lines = [header.join(',')];
-    for (const p of points) {
+    for (const p of dd.points) {
       lines.push([
-        p.observer, p.date_local, p.time_local, p.datetime_utc, p.region_id || '', p.region_ru || '', p.cat_id ?? '', p.cat_ru || '', p.class_id ?? '', p.class_ru || p.class_en || '', p.class_zh || '',
+        p.point_no, p.observer, p.date_local, p.time_local, p.datetime_utc, p.region_id || '', p.region_ru || '', p.cat_id ?? '', p.cat_ru || '', p.class_id ?? '', p.class_ru || p.class_en || '', p.class_zh || '',
         p.type_id ?? '', p.type_ru || '', p.type_zh || '', habitatCode(p), p.description,
-        p.latitude.toFixed(7), p.longitude.toFixed(7), p.altitude_m == null ? '' : p.altitude_m.toFixed(1), p.accuracy_m == null ? '' : p.accuracy_m.toFixed(1),
-        photos.filter((x) => x.point_id === p.id).length
+        num(p.latitude, 7), num(p.longitude, 7), num(p.altitude_m, 1), num(p.accuracy_m, 1), p.coords_edited ? 1 : 0, p.edited_utc || '',
+        dd.photos.filter((x) => x.point_id === p.id).length, (p.signs || []).length, signsSummary(p, true)
       ].map(csvCell).join(','));
     }
     return '\uFEFF' + lines.join('\r\n') + '\r\n';
   }
-  function buildPhotosCsv() {
-    const header = ['filename', 'observer', 'date_local', 'point_id', 'photo_seq', 'datetime_utc', 'latitude', 'longitude', 'altitude_m', 'accuracy_m', 'heading_deg_magnetic', 'rumb_en', 'rumb_ru', 'rumb_zh', 'region_id', 'habitat_code', 'habitat_ru'];
+  function buildPhotosCsv(dd) {
+    const header = ['filename', 'observer', 'date_local', 'point_no', 'photo_seq', 'datetime_utc', 'latitude', 'longitude', 'altitude_m', 'accuracy_m', 'heading_deg_magnetic', 'rumb_en', 'rumb_ru', 'rumb_zh', 'pitch_deg', 'roll_deg', 'view', 'contrast', 'track_length_cm', 'track_width_cm', 'scale_ref', 'scale_px_per_cm', 'width_px', 'height_px', 'region_id', 'habitat_code', 'habitat_ru'];
     const lines = [header.join(',')];
-    for (const ph of photos) {
-      const p = points.find((x) => x.id === ph.point_id) || {};
+    for (const ph of dd.photos) {
+      const p = dd.points.find((x) => x.id === ph.point_id) || {};
       lines.push([
-        ph.filename, ph.observer, ph.date_local, ph.point_id, ph.seq, ph.datetime_utc,
-        ph.latitude == null ? '' : ph.latitude.toFixed(7), ph.longitude == null ? '' : ph.longitude.toFixed(7),
-        ph.altitude_m == null ? '' : ph.altitude_m.toFixed(1), ph.accuracy_m == null ? '' : ph.accuracy_m.toFixed(1),
-        ph.heading_deg == null ? '' : ph.heading_deg.toFixed(1), ph.rumb_en || '', ph.rumb_ru || '', ph.rumb_zh || '',
+        ph.filename, ph.observer, ph.date_local, p.point_no ?? ph.point_no ?? '', ph.seq, ph.datetime_utc,
+        num(ph.latitude, 7), num(ph.longitude, 7), num(ph.altitude_m, 1), num(ph.accuracy_m, 1),
+        num(ph.heading_deg, 1), ph.rumb_en || '', ph.rumb_ru || '', ph.rumb_zh || '',
+        num(ph.pitch_deg, 1), num(ph.roll_deg, 1), ph.view || '', ph.contrast ? 1 : 0,
+        num(ph.track_length_cm, 1), num(ph.track_width_cm, 1), ph.scale_ref || 'none', num(ph.scale_px_per_cm, 2), ph.width_px || '', ph.height_px || '',
         p.region_id || '', habitatCode(p), p.type_ru || p.class_ru || p.class_en || ''
       ].map(csvCell).join(','));
     }
     return '\uFEFF' + lines.join('\r\n') + '\r\n';
   }
-  function buildGpx() {
-    const name = `${safeName(observer)} ${day}`;
-    let s = `<?xml version="1.0" encoding="UTF-8"?>\n<gpx version="1.1" creator="Habitat 32" xmlns="http://www.topografix.com/GPX/1/1">\n<metadata><name>${xmlEsc(name)}</name><time>${new Date().toISOString()}</time></metadata>\n`;
-    for (const p of points) {
+  function buildAnimalsCsv(dd) {
+    const header = ['point_no', 'observer', 'date_local', 'time_local', 'latitude', 'longitude', 'region_id', 'habitat_code', 'animal_id', 'animal_ru', 'animal_zh', 'animal_lat', 'activity_id', 'activity_ru', 'activity_zh', 'count_min', 'count_max', 'count_label', 'age_id', 'age_ru', 'note'];
+    const lines = [header.join(',')];
+    for (const p of dd.points) for (const s of (p.signs || [])) {
+      const a = animalById.get(s.animal_id) || {}, act = actById.get(s.activity_id) || {}, age = ageById.get(s.age_id) || {};
+      lines.push([p.point_no, p.observer, p.date_local, p.time_local, num(p.latitude, 7), num(p.longitude, 7), p.region_id || '', habitatCode(p),
+        s.animal_id, a.ru || '', a.zh || '', a.lat || '', s.activity_id || '', act.ru || '', act.zh || '', s.count_min ?? '', s.count_max ?? '', countLabel(s), s.age_id || '', age.ru || '', s.note || ''
+      ].map(csvCell).join(','));
+    }
+    return '\uFEFF' + lines.join('\r\n') + '\r\n';
+  }
+  function buildGpx(dd) {
+    const name = `${safeName(observer)} ${dd.day}`;
+    let s = `<?xml version="1.0" encoding="UTF-8"?>\n<gpx version="1.1" creator="${APP_NAME}" xmlns="http://www.topografix.com/GPX/1/1">\n<metadata><name>${esc(name)}</name><time>${new Date().toISOString()}</time></metadata>\n`;
+    for (const p of dd.points) {
       s += `<wpt lat="${p.latitude.toFixed(7)}" lon="${p.longitude.toFixed(7)}">`;
       if (p.altitude_m != null) s += `<ele>${p.altitude_m.toFixed(1)}</ele>`;
-      s += `<time>${p.datetime_utc}</time><name>${xmlEsc(`#${p.id} ${habitatCode(p)} ${p.type_ru || p.class_ru || p.class_en || ''}`)}</name>`;
-      if (p.description) s += `<desc>${xmlEsc(p.description)}</desc>`;
+      s += `<time>${p.datetime_utc}</time><name>${esc(`${p.point_no} ${habitatCode(p)} ${p.type_ru || p.class_ru || p.class_en || ''}`.trim())}</name>`;
+      const desc = [p.description, signsSummary(p, true)].filter(Boolean).join(' | ');
+      if (desc) s += `<desc>${esc(desc)}</desc>`;
       s += `</wpt>\n`;
     }
-    s += `<trk><name>${xmlEsc(name)}</name><trkseg>\n`;
-    for (const v of track) {
-      s += `<trkpt lat="${v.latitude.toFixed(7)}" lon="${v.longitude.toFixed(7)}">`;
-      if (v.altitude_m != null) s += `<ele>${v.altitude_m.toFixed(1)}</ele>`;
-      s += `<time>${v.datetime_utc}</time>`;
-      if (v.accuracy_m != null) s += `<hdop>${(v.accuracy_m / 5).toFixed(1)}</hdop>`;
-      s += `</trkpt>\n`;
+    const segs = trackSegments(dd.track);
+    if (segs.length) {
+      s += `<trk><name>${esc(name)}</name>\n`;
+      for (const seg of segs) {
+        s += `<trkseg>\n`;
+        for (const v of seg) {
+          s += `<trkpt lat="${v.latitude.toFixed(7)}" lon="${v.longitude.toFixed(7)}">`;
+          if (v.altitude_m != null) s += `<ele>${v.altitude_m.toFixed(1)}</ele>`;
+          s += `<time>${v.datetime_utc}</time>`;
+          if (v.accuracy_m != null) s += `<hdop>${(v.accuracy_m / 5).toFixed(1)}</hdop>`;
+          s += `</trkpt>\n`;
+        }
+        s += `</trkseg>\n`;
+      }
+      s += `</trk>\n`;
     }
-    s += `</trkseg></trk>\n</gpx>\n`;
-    return s;
+    return s + `</gpx>\n`;
   }
-  async function mirrorFiles() {
-    const base = fileBase();
-    await opfsWrite(`${base}.csv`, buildCsv());
-    await opfsWrite(`${base}.gpx`, buildGpx());
-    if (photos.length) await opfsWrite(`${base}-photos.csv`, buildPhotosCsv());
+  const dayFiles = (dd) => {
+    const b = fileBase(dd.day);
+    return [[`${b}.csv`, buildCsv(dd), 'text/csv'], [`${b}.gpx`, buildGpx(dd), 'application/gpx+xml'], [`${b}-photos.csv`, buildPhotosCsv(dd), 'text/csv'], [`${b}-animals.csv`, buildAnimalsCsv(dd), 'text/csv']];
+  };
+  // OPFS mirror: debounced (the track grows every few seconds)
+  let mirrorT = null;
+  function mirrorFiles(now) {
+    clearTimeout(mirrorT);
+    const run = async () => { mirrorT = null; if (!observer) return; for (const [n, txt] of dayFiles(T)) await opfsWrite(n, txt); };
+    if (now) run(); else mirrorT = setTimeout(run, 10000);
   }
-  async function buildZipBlob() {
-    const base = fileBase();
+  async function buildZipBlob(dd) {
+    await loadScript('vendor/jszip.min.js');
     const zip = new JSZip();
-    zip.file(`${base}.csv`, buildCsv(), { compression: 'DEFLATE' });
-    zip.file(`${base}.gpx`, buildGpx(), { compression: 'DEFLATE' });
-    if (photos.length) {
-      zip.file(`${base}-photos.csv`, buildPhotosCsv(), { compression: 'DEFLATE' });
-      for (const ph of photos) zip.file(`photos/${ph.filename}`, ph.blob, { compression: 'STORE' });
-    }
+    for (const [n, txt] of dayFiles(dd)) zip.file(n, txt, { compression: 'DEFLATE' });
+    for (const ph of dd.photos) zip.file(`photos/${ph.filename}`, ph.blob, { compression: 'STORE' });
     return zip.generateAsync({ type: 'blob' });
   }
   function downloadBlob(blob, name) {
@@ -624,11 +855,12 @@
   }
 
   // ---------- Yandex Disk sync ----------
-  let ytoken = localStorage.getItem('fp_ytoken') || '';
-  let dirtyData = false, dirtyTrack = false, debounceT = null, trackT = null, retryT = null, syncing = false, attempts = 0;
+  let ytoken = lsGet('ytoken') || '';
+  const dirtyDays = new Set();
+  let dirtyTrack = false, debounceT = null, trackT = null, retryT = null, syncing = false, attempts = 0;
   let lastSync = null, lastError = null;
-  const dayDir = () => `${YD_ROOT}/${safeName(observer)}/${fileDate(new Date(day + 'T12:00:00'))}`;
   async function outboxPut(path, blob) { await S.put(db, 'outbox', { path, blob, updated: Date.now() }); }
+  async function outboxDelete(path) { await S.put(db, 'outbox', { path, op: 'delete', blob: null, updated: Date.now() }); }
   async function outboxCount() { try { return await S.count(db, 'outbox'); } catch (_) { return 0; } }
   async function showSync(extra) {
     const el = $('syncState');
@@ -640,32 +872,36 @@
     else if (lastSync) el.textContent = t('sync_ok', { t: hm(lastSync) });
     else el.textContent = t('sync_idle');
   }
-  function markDirty(kind) {
+  function markDirty(kind, dk) {
     if (kind === 'track') {
       dirtyTrack = true;
       if (!trackT) trackT = setTimeout(() => { trackT = null; flushAndSync(); }, SYNC_TRACK_MS);
     } else {
-      dirtyData = true;
+      dirtyDays.add(dk || T.day);
       clearTimeout(debounceT);
       debounceT = setTimeout(() => { debounceT = null; flushAndSync(); }, SYNC_DEBOUNCE_MS);
     }
     showSync();
   }
-  async function enqueueDayFiles() {
+  async function enqueueDayFiles(dd) {
     if (!observer) return;
-    const base = fileBase(), dir = dayDir();
-    await outboxPut(`${dir}/${base}.csv`, new Blob([buildCsv()], { type: 'text/csv' }));
-    await outboxPut(`${dir}/${base}.gpx`, new Blob([buildGpx()], { type: 'application/gpx+xml' }));
-    if (photos.length) await outboxPut(`${dir}/${base}-photos.csv`, new Blob([buildPhotosCsv()], { type: 'text/csv' }));
+    const dir = dayDir(dd.day);
+    for (const [n, txt, type] of dayFiles(dd)) await outboxPut(`${dir}/${n}`, new Blob([txt], { type }));
   }
   async function flushAndSync() {
-    if (dirtyData || dirtyTrack) { dirtyData = dirtyTrack = false; await enqueueDayFiles(); }
+    if (dirtyTrack) dirtyDays.add(T.day);
+    dirtyTrack = false;
+    for (const dk of Array.from(dirtyDays)) {
+      dirtyDays.delete(dk);
+      const dd = dataOf(dk) || await loadDayData(dk);
+      await enqueueDayFiles(dd);
+    }
     registerBgSync();
     runSync();
   }
   function registerBgSync() {
     if (!('serviceWorker' in navigator)) return;
-    navigator.serviceWorker.ready.then((reg) => { if (reg.sync) return reg.sync.register('h32-upload'); }).catch(() => {});
+    navigator.serviceWorker.ready.then((reg) => { if (reg.sync) return reg.sync.register('hf-upload'); }).catch(() => {});
   }
   async function runSync() {
     if (syncing || !ytoken || !db) { showSync(); return; }
@@ -678,8 +914,7 @@
       if (retryT) { clearTimeout(retryT); retryT = null; }
     } catch (e) {
       const isAuth = e && e.name === 'AuthError';
-      if (e && e.uploaded) attempts = 0; // progress was made: retry soon
-      if (e && e.uploaded) lastSync = Date.now();
+      if (e && e.uploaded) { attempts = 0; lastSync = Date.now(); }
       const m = SYNC_BACKOFF_MIN[Math.min(attempts, SYNC_BACKOFF_MIN.length - 1)];
       attempts++;
       lastError = isAuth ? t('sync_auth') : t('sync_err', { e: (e && e.message) || e, m });
@@ -687,20 +922,19 @@
     } finally { syncing = false; showSync(); }
   }
   async function initSync() {
-    // token may arrive in the URL: ...?yt=TOKEN or #yt=TOKEN (then removed from the address bar)
     const m = (location.search + location.hash).match(/[?&#](?:yt|access_token)=([^&#]+)/);
     const mk = (location.search + location.hash).match(/[?&#]tk=([^&#]+)/);
-    if (mk) { tdtKey = decodeURIComponent(mk[1]); localStorage.setItem('fp_tdtkey', tdtKey); refreshTdtSources(); }
+    if (mk) { tdtKey = decodeURIComponent(mk[1]); lsSet('tdtkey', tdtKey); refreshTdtSources(); }
     if (m || mk) history.replaceState(null, '', location.pathname);
-    if (m) { ytoken = decodeURIComponent(m[1]); localStorage.setItem('fp_ytoken', ytoken); }
+    if (m) { ytoken = decodeURIComponent(m[1]); lsSet('ytoken', ytoken); }
     $('tdtkey').value = tdtKey;
     $('tdtSave').addEventListener('click', () => {
-      tdtKey = $('tdtkey').value.trim(); localStorage.setItem('fp_tdtkey', tdtKey); refreshTdtSources();
+      tdtKey = $('tdtkey').value.trim(); lsSet('tdtkey', tdtKey); refreshTdtSources();
       if (tdtKey) { setStatus(t('tdt_saved')); if (!basemap.startsWith('tdt')) setBasemap('tdt_img'); else applyBasemap(); }
     });
-    if (!ytoken) { try { ytoken = (await S.getMeta(db, 'ytoken')) || ''; } catch (_) {} }
-    if (ytoken) { try { await S.putMeta(db, 'ytoken', ytoken); } catch (_) {} }
-    try { lastSync = await S.getMeta(db, 'lastSync'); } catch (_) {}
+    if (!ytoken) ytoken = (await getMeta('ytoken')) || '';
+    if (ytoken) await putMeta('ytoken', ytoken);
+    lastSync = await getMeta('lastSync');
     $('ytoken').value = ytoken;
     showSync();
   }
@@ -722,44 +956,44 @@
     setTimeout(() => { $('qrCopy').textContent = t('qr_copy'); }, 2500);
   });
   $('qrShare').addEventListener('click', async () => {
-    if (navigator.share) { try { await navigator.share({ title: 'Habitat 32', text: t('qr_msg'), url: qrUrl }); return; } catch (e) { if (e && e.name === 'AbortError') return; } }
+    if (navigator.share) { try { await navigator.share({ title: APP_NAME, text: t('qr_msg'), url: qrUrl }); return; } catch (e) { if (e && e.name === 'AbortError') return; } }
     const ok = await copyText(qrMessage());
     $('qrShare').textContent = ok ? t('qr_copied') : t('qr_copy_fail');
     setTimeout(() => { $('qrShare').textContent = t('qr_share'); }, 2500);
   });
-  function showQr() {
+  async function showQr() {
     const q = [];
     if (ytoken) q.push('yt=' + encodeURIComponent(ytoken));
     if (tdtKey) q.push('tk=' + encodeURIComponent(tdtKey));
     const url = `${location.origin}${location.pathname}${q.length ? '?' + q.join('&') : ''}`;
-    try {
-      const q = qrcode(0, 'M'); q.addData(url); q.make();
-      $('qrBox').innerHTML = q.createSvgTag({ cellSize: 5, margin: 0, scalable: true });
-      $('qrBox').firstChild.style.width = '260px'; $('qrBox').firstChild.style.height = '260px';
-    } catch (e) { $('qrBox').textContent = String(e); }
     qrUrl = url;
     $('qrLink').textContent = ytoken ? url.replace(/yt=.{6}[^&]*/, (m) => m.slice(0, 9) + '…') : url;
     $('syncDetails').open = !ytoken;
     $('qrModal').classList.remove('hidden');
+    try {
+      await loadScript('vendor/qrcode.js');
+      const qr = qrcode(0, 'M'); qr.addData(url); qr.make();
+      $('qrBox').innerHTML = qr.createSvgTag({ cellSize: 5, margin: 0, scalable: true });
+      $('qrBox').firstChild.style.width = '260px'; $('qrBox').firstChild.style.height = '260px';
+    } catch (e) { $('qrBox').textContent = String(e); }
   }
   $('qrTop').addEventListener('click', showQr);
   $('qrClose').addEventListener('click', () => $('qrModal').classList.add('hidden'));
   $('tokenSave').addEventListener('click', async () => {
     ytoken = $('ytoken').value.trim();
-    localStorage.setItem('fp_ytoken', ytoken);
-    await S.putMeta(db, 'ytoken', ytoken);
+    lsSet('ytoken', ytoken);
+    await putMeta('ytoken', ytoken);
     lastError = null; attempts = 0;
     setStatus(t('token_saved'));
-    if (ytoken && observer) { dirtyData = true; flushAndSync(); } else showSync();
+    if (ytoken && observer) { dirtyDays.add(T.day); flushAndSync(); } else showSync();
   });
-  $('syncNow').addEventListener('click', async () => { if (observer) { dirtyData = true; await flushAndSync(); } });
+  $('syncNow').addEventListener('click', async () => { if (observer) { dirtyDays.add(T.day); if (V !== T) dirtyDays.add(V.day); await flushAndSync(); } });
   window.addEventListener('online', () => { attempts = 0; showSync(); runSync(); });
-  // tap the "Disk: ..." line to retry right now
   $('syncState').addEventListener('click', () => { attempts = 0; if (retryT) { clearTimeout(retryT); retryT = null; } lastError = null; runSync(); });
   window.addEventListener('offline', () => showSync());
   if ('serviceWorker' in navigator) navigator.serviceWorker.addEventListener('message', (e) => { if (e.data && e.data.type === 'synced') { lastSync = e.data.at || Date.now(); showSync(); } });
 
-  // ---------- geolocation / track ----------
+  // ---------- geolocation / track (segments: every pause or "New segment" starts a new one) ----------
   let regionCheckAt = 0;
   function onFix(pos) {
     lastFix = pos;
@@ -769,12 +1003,13 @@
     const accTxt = accuracy != null ? `±${Math.round(accuracy)} m` : '';
     $('gpsState').textContent = `GPS: ${accTxt}`;
     $('gpsState').style.color = accuracy <= 10 ? '#8be28f' : accuracy <= 30 ? '#ffd54f' : '#ff8a80';
-    setStatus(`${t('pos_acquired')} ${accTxt}`);
+    if (!statusHold || Date.now() > statusHold) setStatus(`${t('pos_acquired')} ${accTxt}`);
     $('record').disabled = false;
     drawPosition(pos);
     if (!firstFixCentered) { firstFixCentered = true; map.getView().animate({ center: ol.proj.fromLonLat([longitude, latitude]), zoom: 16, duration: 400 }); }
     if (tracking) maybeAddVertex(pos);
   }
+  let statusHold = 0;
   function onGeoError(err) {
     const msgs = { 1: t('geo_denied'), 2: t('geo_unavail'), 3: t('geo_timeout') };
     setStatus(msgs[err.code] || err.message, err.code !== 3);
@@ -786,21 +1021,31 @@
     if (watchId != null) navigator.geolocation.clearWatch(watchId);
     watchId = navigator.geolocation.watchPosition(onFix, onGeoError, { enableHighAccuracy: true, maximumAge: 2000, timeout: 20000 });
   }
+  let vertexBusy = false;
   async function maybeAddVertex(pos) {
+    if (vertexBusy) return;
     const now = new Date(pos.timestamp || Date.now());
+    if (todayKey(now) !== T.day) { await checkDayRollover(); }
     const c = pos.coords;
-    const prev = track[track.length - 1];
-    if (prev) {
+    const prev = T.track[T.track.length - 1];
+    if (prev && (prev.seg || 1) === curSeg) {
       const dt = (now - new Date(prev.datetime_utc)) / 1000;
       const dd = haversine(prev.latitude, prev.longitude, c.latitude, c.longitude);
       if (dt < TRACK_MIN_SECONDS && dd < TRACK_MIN_METERS) return;
     }
-    const v = { observer, date_local: day, datetime_utc: now.toISOString(), latitude: c.latitude, longitude: c.longitude, altitude_m: c.altitude == null ? null : c.altitude, accuracy_m: c.accuracy == null ? null : c.accuracy };
-    v.id = await dbAdd('track', v);
-    track.push(v);
-    redrawTrack();
-    mirrorFiles();
-    markDirty('track');
+    vertexBusy = true;
+    try {
+      const v = { observer, date_local: T.day, seg: curSeg, datetime_utc: now.toISOString(), latitude: c.latitude, longitude: c.longitude, altitude_m: c.altitude == null ? null : c.altitude, accuracy_m: c.accuracy == null ? null : c.accuracy };
+      v.id = await dbAdd('track', v);
+      T.track.push(v);
+      if (V === T) redrawTrack(); else $('trackStats').textContent = `${t('track_lbl')}: ${T.track.length}`;
+      mirrorFiles();
+      markDirty('track');
+    } finally { vertexBusy = false; }
+  }
+  function newSegment() {
+    const last = T.track[T.track.length - 1];
+    if (last && (last.seg || 1) >= curSeg) curSeg = (last.seg || 1) + 1;
   }
   async function requestWakeLock() {
     try { if ('wakeLock' in navigator && !wakeLock) { wakeLock = await navigator.wakeLock.request('screen'); wakeLock.addEventListener('release', () => { wakeLock = null; }); } } catch (_) { wakeLock = null; }
@@ -809,49 +1054,64 @@
     if (document.visibilityState === 'visible') { if (tracking) requestWakeLock(); checkDayRollover(); runSync(); }
   });
   function setTracking(on) {
+    if (on && !tracking) newSegment();
     tracking = on;
     $('trackToggle').textContent = on ? t('track_stop') : t('track_start');
     $('trackToggle').classList.toggle('blue', on);
+    $('newSeg').disabled = !on;
     if (on) { requestWakeLock(); if (lastFix) maybeAddVertex(lastFix); }
     else if (wakeLock) { wakeLock.release().catch(() => {}); wakeLock = null; }
   }
+  $('newSeg').addEventListener('click', () => { newSegment(); setStatus(t('seg_new', { n: curSeg })); if (lastFix) maybeAddVertex(lastFix); });
 
   // ---------- day handling ----------
-  async function loadDay() {
-    day = todayKey();
-    points = await dbGetDay('points', observer, day);
-    track = await dbGetDay('track', observer, day);
-    photos = await dbGetDay('photos', observer, day);
+  async function loadToday() {
+    const wasViewingToday = V === T;
+    T = await loadDayData(todayKey());
+    const last = T.track[T.track.length - 1];
+    curSeg = last ? (last.seg || 1) + 1 : 1; // app restart = pause: the line does not jump
+    if (wasViewingToday || V.day === T.day) V = T;
     refreshPhotoUi();
-    $('dateLabel').textContent = day;
+    $('dateLabel').textContent = T.day;
     $('observerLabel').textContent = `${t('observer_lbl')}: ${observer}`;
-    redrawPoints(); redrawTrack();
-    mirrorFiles();
+    await refreshDays();
+    await viewDay(V.day);
+    mirrorFiles(true);
     showSync();
   }
-  function checkDayRollover() { if (observer && todayKey() !== day) loadDay(); }
+  async function checkDayRollover() { if (observer && todayKey() !== T.day) await loadToday(); }
   setInterval(checkDayRollover, 60000);
+  // point numbers: own sequence per observer and day, never reused after deletion
+  async function nextPointNo(dk) {
+    const key = `pno|${observer}|${dk}`;
+    const dd = dataOf(dk);
+    const maxHere = dd ? dd.points.reduce((m, p) => Math.max(m, p.point_no || 0), 0) : 0;
+    const n = Math.max((await getMeta(key)) || 0, maxHere) + 1;
+    await putMeta(key, n);
+    return n;
+  }
 
   // ---------- UI: language ----------
   function refreshDynamicTexts() {
     applyBasemap(); renderLcLegend(); showLcState();
     if (!lastFix) { $('gpsState').textContent = t('gps_starting'); if (!observer || !$('status').textContent) setStatus(t('wait_gps')); }
     $('trackToggle').textContent = tracking ? t('track_stop') : t('track_start');
-    fillClasses(); showVersion();
-    if (observer) { $('observerLabel').textContent = `${t('observer_lbl')}: ${observer}`; redrawPoints(); redrawTrack(); refreshPhotoUi(); showSync(); }
-    else { $('pointCount').textContent = `${t('points_today')}: 0`; $('trackStats').textContent = `${t('track_lbl')}: 0`; $('photoCount').textContent = `${t('photos_today')}: 0`; refreshPhotoUi(); showSync(); }
-    updateCompassUi();
+    fillClasses(); showVersion(); renderDraftSigns();
+    if (observer) { $('observerLabel').textContent = `${t('observer_lbl')}: ${observer}`; refreshDays(); redrawPoints(); redrawTrack(); refreshPhotoUi(); showSync(); }
+    else { renderPointList(); $('trackStats').textContent = `${t('track_lbl')}: 0`; $('photoCount').textContent = `${t('photos_today')}: 0`; refreshPhotoUi(); showSync(); }
+    $('dayBanner').textContent = V === T ? '' : t('day_past', { d: V.day });
+    updateCompassUi(); renderSettings();
   }
   $('langBtn').addEventListener('click', () => {
     lang = lang === 'ru' ? 'zh' : 'ru';
-    localStorage.setItem(LANG_KEY, lang);
+    lsSet('lang', lang);
     applyLang(); refreshDynamicTexts();
   });
 
   // ---------- UI: observer modal ----------
   function showObserverModal() {
     const sel = $('observerSelect');
-    const saved = localStorage.getItem(OBSERVER_KEY);
+    const saved = lsGet('observer');
     const known = Array.from(sel.options).some((o) => o.value === saved && o.value && o.value !== '__other__');
     if (saved) {
       if (known) { sel.value = saved; $('observerOther').classList.add('hidden'); }
@@ -869,43 +1129,23 @@
     if (v === '__other__') v = $('observerOther').value.trim();
     if (!v) { $('observerSelect').focus(); return; }
     observer = safeName(v);
-    localStorage.setItem(OBSERVER_KEY, observer);
+    lsSet('observer', observer);
     $('observerModal').classList.add('hidden');
-    await loadDay();
+    V = T; await loadToday();
     startWatch();
     setTracking(true);
     runSync();
-    prefetchTiles();
+    prefetchTiles(true);
+    offerImport();
   });
   $('changeObserver').addEventListener('click', () => { setTracking(false); showObserverModal(); });
 
-  // ---------- UI: class select ----------
-  function fillRegions() {
-    const sel = $('region'); sel.innerHTML = '';
-    for (const r of DB.regions) { const o = document.createElement('option'); o.value = r.id; o.textContent = L(r); sel.appendChild(o); }
-    if (!region) { const o = document.createElement('option'); o.value = ''; o.textContent = t('region_none'); o.disabled = true; o.selected = true; sel.insertBefore(o, sel.firstChild); }
-    else sel.value = region;
-  }
-  function fillClasses() {
-    fillRegions();
-    const sel = $('category');
-    const cur = sel.value || localStorage.getItem('fp_last_class');
+  // ---------- UI: habitat picker (shared by the record form and the edit card) ----------
+  function fillRegionSelect(sel, rid) {
     sel.innerHTML = '';
-    // Groups = category › class; options = type names ("Название типа" column; class name if the cell is empty)
-    let grpCls = null, grpEl = null;
-    for (const o of habitatOptions()) {
-      if (o.other) { const el = document.createElement('option'); el.value = o.value; el.textContent = t('hab_other'); sel.appendChild(el); continue; }
-      const cat = catById.get(o.cls.cat);
-      if (o.cls !== grpCls) { grpCls = o.cls; grpEl = document.createElement('optgroup'); grpEl.label = `${cat ? cat.id + '. ' + L(cat) : '—'} › ${o.cls.id} ${L(o.cls)}`; sel.appendChild(grpEl); }
-      const el = document.createElement('option'); el.value = o.value;
-      const nm = (o.rec && (lang === 'zh' ? (o.rec.zh || o.rec.ru) : (o.rec.ru || o.rec.zh))) || L(o.cls);
-      el.textContent = o.type == null ? `${o.cls.id} ${nm}` : `${o.cls.id}.${o.type} ${nm}`;
-      grpEl.appendChild(el);
-    }
-    if (cur && habitatByValue(cur)) sel.value = cur;
-    $('regionEmpty').classList.toggle('hidden', !region || habitatOptions().length > 1);
-    buildHabList(); updateHabBtn();
-    showHabitatInfo();
+    for (const r of DB.regions) { const o = document.createElement('option'); o.value = r.id; o.textContent = L(r); sel.appendChild(o); }
+    if (!rid) { const o = document.createElement('option'); o.value = ''; o.textContent = t('region_none'); o.disabled = true; o.selected = true; sel.insertBefore(o, sel.firstChild); }
+    else sel.value = rid;
   }
   function habLabel(o) {
     if (!o) return t('hab_pick');
@@ -913,26 +1153,37 @@
     const nm = (o.rec && (lang === 'zh' ? (o.rec.zh || o.rec.ru) : (o.rec.ru || o.rec.zh))) || L(o.cls);
     return o.type == null ? `${o.cls.id} ${nm}` : `${o.cls.id}.${o.type} ${nm}`;
   }
-  function updateHabBtn() { $('categoryBtn').textContent = habLabel(habitatByValue($('category').value)); }
-  function buildHabList() {
+  let habPick = null; // { rid, value, cb }
+  function openHabPicker(rid, value, cb) {
+    habPick = { rid, value, cb };
     const box = $('habList'); box.innerHTML = '';
     let lastCat = null, lastCls = null;
-    for (const o of habitatOptions()) {
+    for (const o of habitatOptions(rid)) {
       if (!o.other) {
         const cat = catById.get(o.cls.cat);
         if (cat !== lastCat) { lastCat = cat; lastCls = null; const h = document.createElement('div'); h.className = 'hab-cat'; h.textContent = cat ? `${cat.id}. ${L(cat)}` : '—'; box.appendChild(h); }
         if (o.cls !== lastCls) { lastCls = o.cls; const h = document.createElement('div'); h.className = 'hab-cls'; h.textContent = `${o.cls.id} ${L(o.cls)}`; box.appendChild(h); }
       }
-      const b = document.createElement('button'); b.type = 'button'; b.className = 'hab-item' + (o.other ? ' other' : '') + ($('category').value === o.value ? ' sel' : '');
-      b.textContent = habLabel(o); b.dataset.v = o.value;
-      b.addEventListener('click', () => { $('category').value = o.value; $('category').dispatchEvent(new Event('change')); $('habModal').classList.add('hidden'); });
+      const b = document.createElement('button'); b.type = 'button'; b.className = 'hab-item' + (o.other ? ' other' : '') + (value === o.value ? ' sel' : '');
+      b.textContent = habLabel(o);
+      b.addEventListener('click', () => { $('habModal').classList.add('hidden'); const p = habPick; habPick = null; p.cb(o.value); });
       box.appendChild(b);
     }
+    $('habModal').classList.remove('hidden');
+    const s = box.querySelector('.sel'); if (s) s.scrollIntoView({ block: 'center' });
   }
-  $('categoryBtn').addEventListener('click', () => { buildHabList(); $('habModal').classList.remove('hidden'); const s = $('habList').querySelector('.sel'); if (s) s.scrollIntoView({ block: 'center' }); });
   $('habClose').addEventListener('click', () => $('habModal').classList.add('hidden'));
+  let habValue = lsGet('last_class') || '';
+  function fillClasses() {
+    fillRegionSelect($('region'), region);
+    if (habValue && !habitatByValue(region, habValue)) habValue = '';
+    $('regionEmpty').classList.toggle('hidden', !region || habitatOptions(region).length > 1);
+    $('categoryBtn').textContent = habLabel(habitatByValue(region, habValue));
+    showHabitatInfo();
+  }
+  $('categoryBtn').addEventListener('click', () => openHabPicker(region, habValue, (v) => { habValue = v; lsSet('last_class', v); fillClasses(); }));
   function showHabitatInfo() {
-    const o = habitatByValue($('category').value);
+    const o = habitatByValue(region, habValue);
     const box = $('habInfo'), txt = $('habInfoText');
     if (!o || o.other) { box.classList.add('hidden'); return; }
     const cat = catById.get(o.cls.cat);
@@ -947,109 +1198,754 @@
       if (o.rec.source) parts.push(`${t('source')}: ${o.rec.source}`);
     }
     if (!parts.length) { box.classList.add('hidden'); return; }
-    txt.innerHTML = parts.map((s) => `<p>${xmlEsc(s)}</p>`).join('');
+    txt.innerHTML = parts.map((s) => `<p>${esc(s)}</p>`).join('');
     box.classList.remove('hidden');
   }
-  $('category').addEventListener('change', () => { localStorage.setItem('fp_last_class', $('category').value); updateHabBtn(); showHabitatInfo(); });
 
   // ---------- UI: record point ----------
   $('record').disabled = true;
   $('record').addEventListener('click', async () => {
     if (!lastFix) { setStatus(t('no_gps'), true); return; }
-    const c = lastFix.coords;
-    const o = habitatByValue($('category').value);
-    const cls = o && !o.other ? o.cls : null, cat = cls ? catById.get(cls.cat) : null, rg = regionById(region);
-    const now = new Date();
-    const p = {
-      observer, date_local: todayKey(now), time_local: `${pad(now.getHours())}:${pad(now.getMinutes())}:${pad(now.getSeconds())}`, datetime_utc: now.toISOString(),
-      region_id: region || '', region_ru: rg ? rg.ru : '', region_zh: rg ? rg.zh : '',
-      cat_id: cat ? cat.id : '', cat_ru: cat ? cat.ru : '', cat_zh: cat ? cat.zh : '',
-      class_code: cls ? String(cls.id) : '', class_id: cls ? cls.id : '', class_ru: cls ? cls.ru : '', class_zh: cls ? cls.zh : '',
-      type_id: o && o.type != null ? o.type : '', type_ru: o && o.rec ? (o.rec.ru || '') : (o && o.other ? t('hab_other') : ''), type_zh: o && o.rec ? (o.rec.zh || '') : '',
-      description: $('note').value.trim(),
-      latitude: c.latitude, longitude: c.longitude, altitude_m: c.altitude == null ? null : c.altitude, accuracy_m: c.accuracy == null ? null : c.accuracy
-    };
-    if (p.date_local !== day) await loadDay();
-    p.id = await dbAdd('points', p);
-    points.push(p);
-    redrawPoints(); refreshPhotoUi(p.id);
-    await mirrorFiles();
-    markDirty('data');
-    vibrate(60);
-    $('note').value = '';
-    setStatus(t('saved_point', { id: p.id, code: p.type_id !== '' ? `${p.class_code}.${p.type_id}` : p.class_code, t: p.time_local, acc: Math.round(p.accuracy_m || 0) }));
+    $('record').disabled = true;
+    try {
+      const c = lastFix.coords;
+      const now = new Date();
+      if (todayKey(now) !== T.day) await loadToday();
+      const p = Object.assign({
+        observer, date_local: T.day, time_local: `${pad(now.getHours())}:${pad(now.getMinutes())}:${pad(now.getSeconds())}`, datetime_utc: now.toISOString()
+      }, habFields(region, habitatByValue(region, habValue)), {
+        description: $('note').value.trim(),
+        latitude: c.latitude, longitude: c.longitude, altitude_m: c.altitude == null ? null : c.altitude, accuracy_m: c.accuracy == null ? null : c.accuracy,
+        signs: draftSigns.slice(), photo_next: 1
+      });
+      p.point_no = await nextPointNo(T.day);
+      p.id = await dbAdd('points', p);
+      T.points.push(p);
+      bumpFavs(p.signs, region);
+      if (V !== T) await viewDay(T.day); else redrawPoints();
+      refreshPhotoUi(p.id);
+      mirrorFiles(true);
+      markDirty('data', T.day);
+      vibrate(60);
+      $('note').value = ''; draftSigns = []; renderDraftSigns();
+      setStatus(t('saved_point', { id: p.point_no, code: habitatCode(p), t: p.time_local, acc: Math.round(p.accuracy_m || 0) }) + (p.signs.length ? ` · 🐾 ${p.signs.length}` : ''));
+      statusHold = Date.now() + 6000;
+    } finally { $('record').disabled = false; }
   });
 
-  $('clearToday').addEventListener('click', async () => {
+  $('clearDay').addEventListener('click', async () => {
     if (!observer) return;
-    if (!confirm(t('confirm_clear', { o: observer }))) return;
-    await dbDeleteDay('points', observer, day); await dbDeleteDay('track', observer, day); await dbDeleteDay('photos', observer, day);
-    for (const n of [`${fileBase()}.csv`, `${fileBase()}.gpx`, `${fileBase()}-photos.csv`, `${fileBase()}-track.csv`]) await opfsRemove(n);
-    try { const items = await S.getAll(db, 'outbox'); for (const it of items) if (it.path.startsWith(dayDir() + '/')) await S.del(db, 'outbox', it.path); } catch (_) {}
-    points = []; track = []; photos = [];
-    redrawPoints(); redrawTrack(); refreshPhotoUi(); showSync();
+    const dk = V.day;
+    if (!confirm(t('confirm_clear', { o: observer, d: dk }))) return;
+    await dbDeleteDay('points', observer, dk); await dbDeleteDay('track', observer, dk); await dbDeleteDay('photos', observer, dk);
+    for (const [n] of dayFiles(emptyDay(dk))) await opfsRemove(n);
+    try { const items = await S.getAll(db, 'outbox'); for (const it of items) if (it.path.startsWith(dayDir(dk) + '/')) await S.del(db, 'outbox', it.path); } catch (_) {}
+    dirtyDays.delete(dk);
+    if (dk === T.day) { T = emptyDay(dk); curSeg = 1; V = T; } else V = emptyDay(dk);
+    redrawPoints(); redrawTrack(); refreshPhotoUi(); showSync(); await refreshDays();
     setStatus(t('cleared'));
   });
   $('trackToggle').addEventListener('click', () => setTracking(!tracking));
 
-  // ---------- photos: in-app camera with compass overlay, EXIF GPS + heading ----------
-  let camStream = null;
-  function selectedPoint() { return points.find((p) => String(p.id) === $('photoPoint').value) || null; }
-  async function openCamera() {
-    const p = selectedPoint();
+  // ---------- animal signs: list block + bottom sheet ----------
+  const CARD_LINKS = () => `<div class="cardlinks">📏 ${esc(t('card_lbl'))}: <a href="card/footprint-cards-A4.png" download="footprint-cards-A4.png">${esc(t('card_a4'))}</a> · <a href="card/footprint-card-5cm.png" download="footprint-card-5cm.png">${esc(t('card_one'))}</a></div>`;
+  function renderSignList(box, arr, onChange) {
+    box.innerHTML = (arr.length ? arr.map((s, i) => `<div class="sgrow"><span>${esc(signText(s))}${s.note ? `<small>${esc(s.note)}</small>` : ''}</span><button type="button" data-e="${i}" aria-label="edit">✎</button><button type="button" data-d="${i}" aria-label="delete">✕</button></div>`).join('') : `<p class="tiny">${esc(t('signs_none'))}</p>`)
+      + `<button type="button" class="btn addsign">＋ ${esc(t('sign_add'))}</button>` + CARD_LINKS();
+    box.querySelectorAll('[data-e]').forEach((b) => b.addEventListener('click', () => openSignSheet(arr, Number(b.dataset.e), onChange)));
+    box.querySelectorAll('[data-d]').forEach((b) => b.addEventListener('click', () => { if (!confirm(t('sign_del_q', { s: signText(arr[Number(b.dataset.d)]) }))) return; arr.splice(Number(b.dataset.d), 1); onChange(); }));
+    box.querySelector('.addsign').addEventListener('click', () => openSignSheet(arr, null, onChange));
+  }
+  function renderDraftSigns() {
+    $('signsN').textContent = draftSigns.length;
+    renderSignList($('signsList'), draftSigns, renderDraftSigns);
+  }
+  // adaptive "frequent" list: weights with exponential decay (half-life 3 days), per observer + region
+  const favKey = (rid) => `fav|${observer}|${rid || '-'}`;
+  async function bumpFavs(signs, rid) {
+    if (!signs || !signs.length) return;
+    const now = Date.now(), f = (await getMeta(favKey(rid))) || {};
+    for (const s of signs) {
+      const o = f[s.animal_id] || { w: 0, t: now };
+      f[s.animal_id] = { w: o.w * Math.pow(0.5, (now - o.t) / (FAV_HALF_LIFE_D * 864e5)) + 1, t: now };
+    }
+    await putMeta(favKey(rid), f);
+  }
+  async function favList(rid) {
+    const now = Date.now(), f = (await getMeta(favKey(rid))) || {};
+    const scored = Object.keys(f).filter((id) => animalById.has(id)).map((id) => [id, f[id].w * Math.pow(0.5, (now - f[id].t) / (FAV_HALF_LIFE_D * 864e5))]).sort((a, b) => b[1] - a[1]).map((x) => animalById.get(x[0]).id);
+    const out = scored.slice(0, 12);
+    for (const a of DB.animals.slice().sort((x, y) => (x.order || 0) - (y.order || 0))) { if (out.length >= 12) break; if (!out.includes(a.id)) out.push(a.id); }
+    return out;
+  }
+  const sg = { arr: null, idx: null, onChange: null, rid: '', animal: '', act: '', cmin: 1, cmax: 1, age: '', note: '', tab: 'fav', q: '', favs: [] };
+  async function openSignSheet(arr, idx, onChange, rid) {
+    Object.assign(sg, { arr, idx, onChange, rid: rid != null ? rid : region, q: '', tab: 'fav' });
+    const s = idx != null ? arr[idx] : null;
+    Object.assign(sg, s ? { animal: s.animal_id, act: s.activity_id, cmin: s.count_min, cmax: s.count_max, age: s.age_id, note: s.note || '' } : { animal: '', act: '', cmin: 1, cmax: 1, age: '', note: '' });
+    sg.favs = await favList(sg.rid);
+    $('sgSearch').value = ''; $('sgNote').value = sg.note;
+    $('sgTitle').textContent = idx != null ? t('sign_edit') : t('sign_new');
+    $('sgAdd').textContent = idx != null ? t('save') : t('sign_add_btn');
+    $('sgMore').classList.toggle('hidden', idx != null);
+    renderSheet();
+    $('signSheet').classList.remove('hidden');
+  }
+  function animalBtn(a) {
+    return `<button type="button" class="abtn${sg.animal === a.id ? ' sel' : ''}" data-a="${esc(a.id)}">${esc(L(a))}<small>${esc(a.lat || '')}</small></button>`;
+  }
+  function renderSheet() {
+    const groups = [];
+    DB.animals.forEach((a) => { const g = lang === 'zh' ? (a.g_zh || a.g_ru) : a.g_ru; if (!groups.includes(g)) groups.push(g); });
+    $('sgTabs').innerHTML = [`<button type="button" class="chip${sg.tab === 'fav' && !sg.q ? ' sel' : ''}" data-t="fav">★ ${esc(t('sign_fav'))}</button>`]
+      .concat(groups.map((g) => `<button type="button" class="chip${sg.tab === g && !sg.q ? ' sel' : ''}" data-t="${esc(g)}">${esc(g)}</button>`)).join('');
+    let list;
+    const q = sg.q.trim().toLowerCase();
+    if (q) {
+      list = DB.animals.filter((a) => [a.ru, a.zh, a.lat, a.en].some((nm) => nm && (String(nm).toLowerCase().split(/[\s,()-]+/).some((w) => w.startsWith(q)) || (/[\u4e00-\u9fff]/.test(q) && String(nm).includes(q))))).slice(0, 30);
+    } else if (sg.tab === 'fav') list = sg.favs.map((id) => animalById.get(id)).filter(Boolean);
+    else list = DB.animals.filter((a) => (lang === 'zh' ? (a.g_zh || a.g_ru) : a.g_ru) === sg.tab);
+    if (sg.animal && !list.some((a) => a.id === sg.animal) && animalById.has(sg.animal)) list = [animalById.get(sg.animal)].concat(list);
+    $('sgAnimals').innerHTML = list.length ? list.map(animalBtn).join('') : `<p class="tiny">${esc(t('sign_nothing'))}</p>`;
+    $('sgActs').innerHTML = DB.sign_activities.slice().sort((a, b) => (a.order || 0) - (b.order || 0)).map((a) => `<button type="button" class="chip${sg.act === a.id ? ' sel' : ''}" data-act="${esc(a.id)}">${esc(L(a))}</button>`).join('');
+    const isRange = sg.cmin != null && sg.cmax != null && sg.cmin !== sg.cmax;
+    $('sgCount').value = sg.cmin == null ? '' : (isRange ? `${sg.cmin}–${sg.cmax}` : String(sg.cmin));
+    $('sgRanges').innerHTML = DB.sign_count_ranges.slice().sort((a, b) => (a.order || 0) - (b.order || 0)).map((r) => `<button type="button" class="chip${isRange && sg.cmin === r.min && sg.cmax === r.max ? ' sel' : ''}" data-r="${r.min}-${r.max}">${esc(r.label)}</button>`).join('');
+    $('sgAge').innerHTML = DB.sign_age.map((a) => `<button type="button" class="${sg.age === a.id ? 'sel' : ''}" data-age="${esc(a.id)}">${esc(lang === 'zh' ? (a.s_zh || a.zh) : (a.s_ru || a.ru))}</button>`).join('');
+    const ready = !!(sg.animal && sg.act && sg.age);
+    $('sgAdd').disabled = !ready; $('sgMore').disabled = !ready;
+    $('sgSel').textContent = sg.animal ? L(animalById.get(sg.animal)) : t('sign_pick');
+  }
+  $('sgTabs').addEventListener('click', (e) => { const b = e.target.closest('[data-t]'); if (!b) return; sg.tab = b.dataset.t; sg.q = ''; $('sgSearch').value = ''; renderSheet(); });
+  $('sgSearch').addEventListener('input', () => { sg.q = $('sgSearch').value; renderSheet(); });
+  $('sgAnimals').addEventListener('click', (e) => { const b = e.target.closest('[data-a]'); if (!b) return; sg.animal = animalById.get(b.dataset.a).id; renderSheet(); });
+  $('sgActs').addEventListener('click', (e) => { const b = e.target.closest('[data-act]'); if (!b) return; sg.act = actById.get(b.dataset.act).id; renderSheet(); });
+  $('sgAge').addEventListener('click', (e) => { const b = e.target.closest('[data-age]'); if (!b) return; sg.age = ageById.get(b.dataset.age).id; renderSheet(); });
+  $('sgRanges').addEventListener('click', (e) => { const b = e.target.closest('[data-r]'); if (!b) return; const [a, c] = b.dataset.r.split('-').map(Number); sg.cmin = a; sg.cmax = c; renderSheet(); });
+  const stepCount = (d) => { const base = sg.cmin == null ? 0 : (sg.cmin !== sg.cmax ? sg.cmin : sg.cmin); const n = Math.max(1, base + d); sg.cmin = n; sg.cmax = n; renderSheet(); };
+  $('sgMinus').addEventListener('click', () => stepCount(-1));
+  $('sgPlus').addEventListener('click', () => stepCount(+1));
+  $('sgCount').addEventListener('change', () => {
+    const m = $('sgCount').value.trim().match(/^(\d+)\s*(?:[-–—]\s*(\d+))?$/);
+    if (!m) { sg.cmin = null; sg.cmax = null; } else { const a = Number(m[1]), b = m[2] ? Number(m[2]) : a; sg.cmin = Math.min(a, b); sg.cmax = Math.max(a, b); }
+    renderSheet();
+  });
+  function sheetRecord() { return { animal_id: sg.animal, activity_id: sg.act, count_min: sg.cmin, count_max: sg.cmax, age_id: sg.age, note: $('sgNote').value.trim() }; }
+  $('sgAdd').addEventListener('click', () => {
+    const rec = sheetRecord();
+    if (sg.idx != null) sg.arr[sg.idx] = Object.assign(sg.arr[sg.idx], rec); else { rec._new = true; sg.arr.push(rec); }
+    $('signSheet').classList.add('hidden'); sg.onChange && sg.onChange();
+  });
+  $('sgMore').addEventListener('click', () => {
+    const rec = sheetRecord(); rec._new = true; sg.arr.push(rec); sg.onChange && sg.onChange();
+    Object.assign(sg, { act: '', cmin: 1, cmax: 1, age: '', note: '' }); $('sgNote').value = '';
+    renderSheet(); toast(t('sign_added', { s: signText(rec) }));
+  });
+  $('sgClose').addEventListener('click', () => $('signSheet').classList.add('hidden'));
+  $('signsList') && renderDraftSigns();
+  const cleanSigns = (arr) => arr.map((s) => ({ animal_id: s.animal_id, activity_id: s.activity_id, count_min: s.count_min, count_max: s.count_max, age_id: s.age_id, note: s.note || '' }));
+
+  // ---------- edit card (any point of any day of the observer) ----------
+  let ed = null; // { dd, p, d:{region,hab,desc,lat,lon,moved}, signs, del:Set }
+  function openEdit(id) {
+    const dd = V.points.some((p) => p.id === id) ? V : T;
+    const p = dd.points.find((x) => x.id === id);
+    if (!p) return;
+    ed = { dd, p, d: { region: p.region_id || '', hab: habValueOf(p), desc: p.description || '', lat: p.latitude, lon: p.longitude, moved: false }, signs: (p.signs || []).map((s) => Object.assign({}, s)), del: new Set(), dirty: false };
+    $('editOv').classList.remove('hidden');
+    renderEdit();
+  }
+  function edDirty() { ed.dirty = true; $('edSave').disabled = false; }
+  const urlCache = new Map();
+  function photoUrl(ph) { if (!urlCache.has(ph.id)) urlCache.set(ph.id, URL.createObjectURL(ph.blob)); return urlCache.get(ph.id); }
+  function renderEdit() {
+    const { p, d, dd } = ed;
+    $('edTitle').textContent = `${t('pt_no')}${p.point_no} · ${p.date_local} ${p.time_local.slice(0, 5)}`;
+    $('edBadge').textContent = p.imported ? 'Habitat 32' : '';
+    fillRegionSelect($('edRegion'), d.region);
+    if (d.hab && d.region && !habitatByValue(d.region, d.hab) && d.region === p.region_id) $('edHab').textContent = `${habitatCode(p)} ${className(p)}`;
+    else $('edHab').textContent = habLabel(habitatByValue(d.region, d.hab));
+    $('edDesc').value = d.desc;
+    $('edCoords').textContent = `${d.lat.toFixed(6)}, ${d.lon.toFixed(6)}`;
+    const ol0 = p.coords_edited ? [p.orig_latitude, p.orig_longitude] : [p.latitude, p.longitude];
+    const dist = haversine(ol0[0], ol0[1], d.lat, d.lon);
+    $('edMoved').textContent = (p.coords_edited || d.moved) && dist >= 0.5 ? t('moved_by', { m: Math.round(dist), r: rumbLabel(rumbOf(bearing(ol0[0], ol0[1], d.lat, d.lon))) }) : (p.accuracy_m != null ? `GPS ±${Math.round(p.accuracy_m)} m` : '');
+    const phs = dd.photos.filter((x) => x.point_id === p.id);
+    const left = phs.filter((x) => !ed.del.has(x.id)).length;
+    $('edPhN').textContent = ed.del.size ? `${left} / ${phs.length}` : String(phs.length);
+    $('edPhotos').innerHTML = phs.length ? phs.map((ph) => `<div class="thumb${ed.del.has(ph.id) ? ' del' : ''}" data-ph="${ph.id}"><img loading="lazy" src="${photoUrl(ph)}" alt=""><span>${ph.seq}${ph.view === 'down' ? ' 🐾' : ''}${ph.track_length_cm ? ' 📏' : ''}</span><button type="button" data-x="${ph.id}">${ed.del.has(ph.id) ? '↶' : '✕'}</button></div>`).join('') : `<p class="tiny">${esc(t('no_photos_pt'))}</p>`;
+    $('edPhDelLast').disabled = !left; $('edPhDelAll').disabled = !left;
+    $('edPhAdd').disabled = false;
+    $('edSignsN').textContent = ed.signs.length;
+    renderSignList($('edSigns'), ed.signs, () => { edDirty(); renderEdit(); });
+    $('edSave').disabled = !ed.dirty;
+  }
+  $('edRegion').addEventListener('change', () => { ed.d.region = $('edRegion').value; if (!habitatByValue(ed.d.region, ed.d.hab)) ed.d.hab = ''; edDirty(); renderEdit(); });
+  $('edHab').addEventListener('click', () => openHabPicker(ed.d.region, ed.d.hab, (v) => { ed.d.hab = v; ed.habChanged = true; edDirty(); renderEdit(); }));
+  $('edDesc').addEventListener('input', () => { ed.d.desc = $('edDesc').value; edDirty(); });
+  $('edPhotos').addEventListener('click', (e) => {
+    const x = e.target.closest('[data-x]');
+    if (x) { const id = Number(x.dataset.x); if (ed.del.has(id)) ed.del.delete(id); else ed.del.add(id); edDirty(); renderEdit(); return; }
+    const th = e.target.closest('[data-ph]'); if (th) showPhoto(Number(th.dataset.ph));
+  });
+  $('edPhDelLast').addEventListener('click', () => {
+    const phs = ed.dd.photos.filter((x) => x.point_id === ed.p.id && !ed.del.has(x.id));
+    if (phs.length) { ed.del.add(phs[phs.length - 1].id); edDirty(); renderEdit(); }
+  });
+  $('edPhDelAll').addEventListener('click', () => {
+    ed.dd.photos.filter((x) => x.point_id === ed.p.id).forEach((x) => ed.del.add(x.id)); edDirty(); renderEdit();
+  });
+  $('edPhAdd').addEventListener('click', () => openCamera(ed.p, ed.dd));
+  function closeEdit() { $('editOv').classList.add('hidden'); ed = null; }
+  $('edCancel').addEventListener('click', () => { if (ed && ed.dirty && !confirm(t('discard_q'))) return; closeEdit(); });
+  $('edBack').addEventListener('click', () => $('edCancel').click());
+  $('edSave').addEventListener('click', async () => {
+    const { p, d, dd } = ed;
+    if (d.region !== (p.region_id || '') || ed.habChanged) Object.assign(p, habFields(d.region, habitatByValue(d.region, d.hab)));
+    p.description = d.desc.trim();
+    if (d.moved) {
+      if (!p.coords_edited) { p.orig_latitude = p.latitude; p.orig_longitude = p.longitude; }
+      p.latitude = d.lat; p.longitude = d.lon;
+      p.coords_edited = haversine(p.orig_latitude, p.orig_longitude, d.lat, d.lon) >= 0.5;
+    }
+    const newSigns = ed.signs.filter((s) => s._new);
+    p.signs = cleanSigns(ed.signs);
+    p.edited_utc = new Date().toISOString();
+    await dbPut('points', p);
+    for (const id of ed.del) { const ph = dd.photos.find((x) => x.id === id); if (ph) await deletePhoto(dd, ph); }
+    bumpFavs(newSigns, p.region_id);
+    afterDayChange(dd);
+    setStatus(t('pt_saved', { n: p.point_no })); statusHold = Date.now() + 5000;
+    closeEdit();
+  });
+  $('edDelete').addEventListener('click', async () => {
+    const { p, dd } = ed;
+    const phs = dd.photos.filter((x) => x.point_id === p.id);
+    if (!confirm(t('pt_del_q', { n: p.point_no, k: phs.length, s: (p.signs || []).length }))) return;
+    for (const ph of phs) await deletePhoto(dd, ph);
+    await dbDel('points', p.id);
+    dd.points.splice(dd.points.indexOf(p), 1);
+    afterDayChange(dd);
+    setStatus(t('pt_deleted', { n: p.point_no })); statusHold = Date.now() + 5000;
+    closeEdit();
+  });
+  async function deletePhoto(dd, ph) {
+    await dbDel('photos', ph.id);
+    const i = dd.photos.indexOf(ph); if (i >= 0) dd.photos.splice(i, 1);
+    if (urlCache.has(ph.id)) { URL.revokeObjectURL(urlCache.get(ph.id)); urlCache.delete(ph.id); }
+    try { await outboxDelete(`${dayDir(dd.day)}/photos/${ph.filename}`); } catch (_) {}
+  }
+  function afterDayChange(dd) {
+    if (dd === V) redrawPoints();
+    if (dd === T) { refreshPhotoUi(); mirrorFiles(true); }
+    markDirty('data', dd.day);
+  }
+  // full-size photo
+  let phShown = null;
+  function showPhoto(id) {
+    const ph = ed && ed.dd.photos.find((x) => x.id === id); if (!ph) return;
+    phShown = ph;
+    $('phImg').src = photoUrl(ph);
+    $('phCap').textContent = `${ph.filename}${ph.view ? ' · ' + viewLabel(ph.view) : ''}${ph.track_length_cm ? ` · ${fmt1(ph.track_length_cm)} × ${fmt1(ph.track_width_cm)} ${t('cm')}` : ''}`;
+    $('phDel').textContent = ed.del.has(id) ? t('ph_restore') : t('ph_delete');
+    $('phView').classList.remove('hidden');
+  }
+  $('phClose').addEventListener('click', () => $('phView').classList.add('hidden'));
+  $('phDel').addEventListener('click', () => { if (!ed || !phShown) return; if (ed.del.has(phShown.id)) ed.del.delete(phShown.id); else ed.del.add(phShown.id); edDirty(); renderEdit(); $('phView').classList.add('hidden'); });
+
+  // ---------- move a point on the map (crosshair) ----------
+  let moveMap = null;
+  const origSource = new ol.source.Vector();
+  function baseLayersCopy() {
+    return [osmLayer, satLayer, tdtVecLayer, tdtCvaLayer, tdtImgLayer, tdtCiaLayer].filter((l) => l.getVisible()).map((l) => new ol.layer.Tile({ source: l.getSource() }));
+  }
+  function moveInfo() {
+    const c = ol.proj.toLonLat(moveMap.getView().getCenter());
+    const p = ed.p, o = p.coords_edited ? [p.orig_latitude, p.orig_longitude] : [p.latitude, p.longitude];
+    const dist = haversine(o[0], o[1], c[1], c[0]);
+    $('moveInfo').innerHTML = `<b>${c[1].toFixed(6)}, ${c[0].toFixed(6)}</b><br>${dist < 0.5 ? esc(t('move_orig')) : esc(t('moved_by', { m: Math.round(dist), r: rumbLabel(rumbOf(bearing(o[0], o[1], c[1], c[0]))) }))}`;
+  }
+  $('edMove').addEventListener('click', () => {
+    $('moveOv').classList.remove('hidden');
+    const center = ol.proj.fromLonLat([ed.d.lon, ed.d.lat]);
+    const p = ed.p, o = p.coords_edited ? [p.orig_longitude, p.orig_latitude] : [p.longitude, p.latitude];
+    origSource.clear();
+    const of = new ol.Feature(new ol.geom.Point(ol.proj.fromLonLat(o))); origSource.addFeature(of);
+    const layers = baseLayersCopy().concat([new ol.layer.Vector({ source: trackSource, style: trackStyle }), new ol.layer.Vector({ source: posSource, style: posStyle }),
+      new ol.layer.Vector({ source: origSource, style: new ol.style.Style({ image: new ol.style.Circle({ radius: 7, fill: new ol.style.Fill({ color: 'rgba(255,255,255,.5)' }), stroke: new ol.style.Stroke({ color: '#9e9e9e', width: 2 }) }) }) })]);
+    if (!moveMap) {
+      moveMap = new ol.Map({ target: 'moveMap', layers, view: new ol.View({ center, zoom: Math.max(17, map.getView().getZoom() || 17), maxZoom: 20 }),
+        controls: ol.control.defaults.defaults({ rotate: false, zoom: false, attribution: false }).extend([new ol.control.ScaleLine({ units: 'metric', minWidth: 70 })]) });
+      moveMap.getView().on('change:center', moveInfo);
+    } else {
+      moveMap.setLayers(layers);
+      moveMap.getView().setCenter(center); moveMap.getView().setZoom(Math.max(17, map.getView().getZoom() || 17));
+      moveMap.updateSize();
+    }
+    moveInfo();
+  });
+  $('moveCancel').addEventListener('click', () => $('moveOv').classList.add('hidden'));
+  $('moveReset').addEventListener('click', () => {
+    const p = ed.p, o = p.coords_edited ? [p.orig_longitude, p.orig_latitude] : [p.longitude, p.latitude];
+    moveMap.getView().animate({ center: ol.proj.fromLonLat(o), duration: 250 });
+  });
+  $('moveOk').addEventListener('click', () => {
+    const c = ol.proj.toLonLat(moveMap.getView().getCenter());
+    ed.d.lat = c[1]; ed.d.lon = c[0]; ed.d.moved = true;
+    $('moveOv').classList.add('hidden'); edDirty(); renderEdit();
+  });
+
+  // ---------- import from Habitat 32 (read-only copy of its local database) ----------
+  function openOldDb() {
+    return new Promise((res) => {
+      let created = false;
+      const r = indexedDB.open(OLD_DB_NAME);
+      r.onupgradeneeded = () => { created = true; try { r.transaction.abort(); } catch (_) {} };
+      r.onsuccess = () => { if (created) { r.result.close(); res(null); } else res(r.result); };
+      r.onerror = () => res(null);
+      r.onblocked = () => res(null);
+    });
+  }
+  const oldAll = (odb, store) => new Promise((res) => { try { const q = odb.transaction(store, 'readonly').objectStore(store).getAll(); q.onsuccess = () => res(q.result || []); q.onerror = () => res([]); } catch (_) { res([]); } });
+  async function offerImport() {
+    if (await getMeta('h32_import')) return;
+    if (indexedDB.databases) { try { const l = await indexedDB.databases(); if (!l.some((x) => x.name === OLD_DB_NAME)) return; } catch (_) {} }
+    const odb = await openOldDb(); if (!odb) return;
+    const n = odb.objectStoreNames.contains('points') ? (await oldAll(odb, 'points')).length : 0; odb.close();
+    if (!n) return;
+    $('importHintText').textContent = t('import_offer', { n });
+    $('importHint').classList.remove('hidden');
+  }
+  async function importOld() {
+    $('importHint').classList.add('hidden');
+    const odb = await openOldDb();
+    if (!odb || !odb.objectStoreNames.contains('points')) { toast(t('import_none')); return; }
+    const pts = await oldAll(odb, 'points'), phs = odb.objectStoreNames.contains('photos') ? await oldAll(odb, 'photos') : [], trk = odb.objectStoreNames.contains('track') ? await oldAll(odb, 'track') : [];
+    odb.close();
+    const groups = new Map();
+    for (const p of pts.sort((a, b) => a.id - b.id)) { const k = `${p.observer}|${p.date_local}`; if (!groups.has(k)) groups.set(k, []); groups.get(k).push(p); }
+    let np = 0, nph = 0;
+    for (const [k, arr] of groups) {
+      const [obs, dk] = k.split('|');
+      const exist = await dbGetDay('points', obs, dk);
+      let no = exist.reduce((m, p) => Math.max(m, p.point_no || 0), Math.max(0, (await getMeta(`pno|${obs}|${dk}`)) || 0));
+      for (const op of arr) {
+        const myPh = phs.filter((x) => x.point_id === op.id);
+        const p = Object.assign({}, op); delete p.id;
+        p.point_no = ++no; p.signs = []; p.imported = 'h32'; p.old_id = op.id;
+        p.photo_next = myPh.reduce((m, x) => Math.max(m, x.seq || 0), 0) + 1;
+        const nid = await dbAdd('points', p); np++;
+        for (const ph of myPh) { const q = Object.assign({}, ph); delete q.id; q.point_id = nid; q.point_no = p.point_no; q.imported = 'h32'; await dbAdd('photos', q); nph++; }
+      }
+      await putMeta(`pno|${obs}|${dk}`, no);
+    }
+    await new Promise((res) => {
+      const tx = db.transaction('track', 'readwrite'), st = tx.objectStore('track');
+      for (const v of trk) { const q = Object.assign({}, v); delete q.id; q.seg = q.seg || 1; q.imported = 'h32'; st.add(q); }
+      tx.oncomplete = res; tx.onerror = res;
+    });
+    await putMeta('h32_import', Date.now());
+    toast(t('import_done', { p: np, f: nph, t: trk.length }));
+    await loadToday();
+    renderSettings();
+  }
+  $('importYes').addEventListener('click', importOld);
+  $('importNo').addEventListener('click', async () => { $('importHint').classList.add('hidden'); await putMeta('h32_import', -1); renderSettings(); });
+  $('importBtn').addEventListener('click', async () => {
+    if ((await getMeta('h32_import')) > 0 && !confirm(t('import_again'))) return;
+    importOld();
+  });
+
+  // ---------- settings ----------
+  const setting = (k, def) => { const v = lsGet(k); return v == null ? def : v; };
+  function renderSettings() {
+    $('setCam').value = setting('cam', 'app');
+    $('setReview').checked = setting('review', '1') === '1';
+    $('setHires').checked = setting('hires', '1') === '1';
+    $('setHires').disabled = !('ImageCapture' in window);
+    $('setHiresNote').textContent = 'ImageCapture' in window ? '' : t('set_hires_na');
+    getMeta('h32_import').then((v) => { $('importState').textContent = v > 0 ? t('import_was', { d: new Date(v).toLocaleDateString() }) : ''; });
+  }
+  $('setCam').addEventListener('change', () => lsSet('cam', $('setCam').value));
+  $('setReview').addEventListener('change', () => lsSet('review', $('setReview').checked ? '1' : '0'));
+  $('setHires').addEventListener('change', () => lsSet('hires', $('setHires').checked ? '1' : '0'));
+
+  // ---------- camera: compass, level, contrast; full sensor resolution via ImageCapture when available ----------
+  const cam = { point: null, dd: null, stream: null, ic: null, contrast: setting('contrast', 'auto'), measureNext: false };
+  function selectedPoint() { return T.points.find((p) => String(p.id) === $('photoPoint').value) || null; }
+  function contrastOn(view) { return cam.contrast === 'on' || (cam.contrast === 'auto' && view === 'down'); }
+  function updateCamButtons() {
+    $('camContrast').textContent = `◐ ${t('contrast')}: ${t('ct_' + cam.contrast)}`;
+    $('camContrast').classList.toggle('on', cam.contrast !== 'off');
+    $('camMeasure').classList.toggle('on', cam.measureNext);
+    const tl = freshTilt();
+    $('camVideo').classList.toggle('contrast', contrastOn(tl ? viewOf(tl.pitch) : ''));
+  }
+  async function openCamera(p, dd) {
+    p = p || selectedPoint(); dd = dd || T;
     if (!p) { setStatus(t('record_first_status'), true); return; }
+    cam.point = p; cam.dd = dd; cam.measureNext = false;
     startCompass();
+    loadScript('vendor/piexif.js').catch(() => {});
+    if (setting('cam', 'app') === 'sys') { $('photoFile').click(); return; }
     $('camModal').classList.remove('hidden');
-    $('camMeta').textContent = pointLabel(p);
-    updateCompassUi();
+    $('camMeta').textContent = `${pointLabel(p)}${dd !== T ? ' · ' + dd.day : ''}`;
+    updateCamButtons(); updateCompassUi();
+    const hiRes = 'ImageCapture' in window && setting('hires', '1') === '1';
     try {
-      camStream = await navigator.mediaDevices.getUserMedia({ video: { facingMode: { ideal: 'environment' }, width: { ideal: 1920 }, height: { ideal: 1080 } }, audio: false });
-      $('camVideo').srcObject = camStream;
-    } catch (e) { closeCamera(); $('photoFile').click(); } // no in-app camera: system camera app
+      cam.stream = await navigator.mediaDevices.getUserMedia({ video: { facingMode: { ideal: 'environment' }, width: { ideal: hiRes ? 1920 : 3840 }, height: { ideal: hiRes ? 1080 : 2160 } }, audio: false });
+      $('camVideo').srcObject = cam.stream;
+      cam.ic = null;
+      if (hiRes) { try { cam.ic = new ImageCapture(cam.stream.getVideoTracks()[0]); } catch (_) { cam.ic = null; } }
+    } catch (e) { closeCamera(); $('photoFile').click(); }
   }
   function closeCamera() {
     $('camModal').classList.add('hidden');
-    if (camStream) { camStream.getTracks().forEach((tr) => tr.stop()); camStream = null; }
+    if (cam.stream) { cam.stream.getTracks().forEach((x) => x.stop()); cam.stream = null; }
+    cam.ic = null;
     $('camVideo').srcObject = null;
   }
-  function stampAndEncode(source, sw, sh, info) {
-    const scale = Math.min(1, MAX_SIDE / Math.max(sw, sh));
-    const w = Math.round(sw * scale), h = Math.round(sh * scale);
-    const cv = document.createElement('canvas'); cv.width = w; cv.height = h;
-    const ctx = cv.getContext('2d');
-    ctx.drawImage(source, 0, 0, w, h);
-    const fs = Math.max(14, Math.round(w / 48));
-    const lines = [
-      `${info.filename}  ·  ${info.datetime_local}`,
-      `${info.latitude != null ? info.latitude.toFixed(6) + ', ' + info.longitude.toFixed(6) : 'no GPS'}${info.accuracy_m != null ? ' ±' + Math.round(info.accuracy_m) + ' m' : ''}${info.altitude_m != null ? '  h ' + Math.round(info.altitude_m) + ' m' : ''}`,
-      `${info.heading_deg != null ? 'Az ' + Math.round(info.heading_deg) + '° ' + info.rumb_en + ' · ' + info.rumb_ru + ' · ' + info.rumb_zh + ' (magn.)' : 'Az: n/a'}  ·  ${info.class_code} ${info.class_ru}`
-    ];
-    const pd = Math.round(fs * 0.5), bh = lines.length * (fs * 1.3) + pd * 2;
-    ctx.fillStyle = 'rgba(0,0,0,0.55)'; ctx.fillRect(0, h - bh, w, bh);
-    ctx.fillStyle = '#fff'; ctx.font = `${fs}px system-ui, sans-serif`; ctx.textBaseline = 'top';
-    lines.forEach((ln, i) => ctx.fillText(ln, pd, h - bh + pd + i * fs * 1.3, w - 2 * pd));
-    return cv.toDataURL('image/jpeg', 0.86);
+  function captureMeta(fromSystem) {
+    const now = new Date();
+    const h = (heading != null && Date.now() - headingAt < 15000) ? heading : null;
+    const r = h != null ? rumbOf(h) : null;
+    const c = lastFix ? lastFix.coords : null;
+    const tl = fromSystem ? null : freshTilt();
+    return {
+      at: now, datetime_utc: now.toISOString(), datetime_local: localDateTime(now),
+      latitude: c ? c.latitude : (cam.point.latitude ?? null), longitude: c ? c.longitude : (cam.point.longitude ?? null),
+      altitude_m: c && c.altitude != null ? c.altitude : null, accuracy_m: c && c.accuracy != null ? c.accuracy : null,
+      heading_deg: h, rumb_en: r ? r.en : '', rumb_ru: r ? r.ru : '', rumb_zh: r ? r.zh : '',
+      pitch_deg: tl ? tl.pitch : null, roll_deg: tl ? tl.roll : null, nadir_deg: tl ? tl.nadir : null, view: tl ? viewOf(tl.pitch) : ''
+    };
   }
-  function addExif(dataUrl, info) {
+  const timeout = (pr, ms) => Promise.race([pr, new Promise((_, rej) => setTimeout(() => rej(new Error('timeout')), ms))]);
+  async function decodeBlob(blob) {
+    try { return await createImageBitmap(blob, { imageOrientation: 'from-image' }); }
+    catch (_) { return await new Promise((res, rej) => { const im = new Image(); im.onload = () => res(im); im.onerror = rej; im.src = URL.createObjectURL(blob); }); }
+  }
+  const dimsOf = (img) => [img.videoWidth || img.naturalWidth || img.width, img.videoHeight || img.naturalHeight || img.height];
+  // work canvas (<= MAX_SIDE), optional 90° rotation when the sensor photo is sideways relative to the preview
+  function toWork(img, rotate) {
+    let [w, h] = dimsOf(img);
+    const s = Math.min(1, MAX_SIDE / Math.max(w, h));
+    const dw = Math.round(w * s), dh = Math.round(h * s);
+    const cv = document.createElement('canvas');
+    if (rotate) { cv.width = dh; cv.height = dw; } else { cv.width = dw; cv.height = dh; }
+    const ctx = cv.getContext('2d');
+    if (rotate) { ctx.translate(dh, 0); ctx.rotate(Math.PI / 2); }
+    ctx.drawImage(img, 0, 0, dw, dh);
+    return cv;
+  }
+  let shooting = false;
+  $('camShutter').addEventListener('click', async () => {
+    const v = $('camVideo');
+    if (!v.videoWidth || shooting) return;
+    shooting = true; $('camShutter').disabled = true;
+    const meta = captureMeta(false);
+    vibrate(30); $('camFlash').classList.remove('hidden'); setTimeout(() => $('camFlash').classList.add('hidden'), 120);
+    let work = null;
     try {
-      const d = new Date(info.datetime_utc);
+      const frame = toWork(v, false); // instant fallback, taken at the moment of the press
+      if (cam.ic) {
+        try {
+          const blob = await timeout(cam.ic.takePhoto(), 5000);
+          const bmp = await decodeBlob(blob);
+          const [bw, bh] = dimsOf(bmp);
+          if (bw * bh > v.videoWidth * v.videoHeight) work = toWork(bmp, (bw > bh) !== (v.videoWidth > v.videoHeight));
+          if (bmp.close) bmp.close();
+        } catch (_) { work = null; }
+      }
+      work = work || frame;
+      const measure = cam.measureNext; cam.measureNext = false; updateCamButtons();
+      if (setting('review', '1') === '1' || measure) openReview(work, meta, measure);
+      else queueSave(work, meta, { contrast: contrastOn(meta.view), m: null });
+    } catch (e) { setStatus(t('photo_failed', { e: (e && e.message) || e }), true); }
+    finally { shooting = false; $('camShutter').disabled = false; }
+  });
+  $('camClose').addEventListener('click', closeCamera);
+  $('camContrast').addEventListener('click', () => { cam.contrast = { auto: 'on', on: 'off', off: 'auto' }[cam.contrast]; lsSet('contrast', cam.contrast); updateCamButtons(); });
+  $('camMeasure').addEventListener('click', () => { cam.measureNext = !cam.measureNext; updateCamButtons(); if (cam.measureNext) toast(t('measure_next')); });
+  $('photoFile').addEventListener('change', async () => {
+    const f = $('photoFile').files[0];
+    $('photoFile').value = '';
+    if (!f || !cam.point) return;
+    try {
+      const meta = captureMeta(true);
+      const bmp = await decodeBlob(f);
+      const work = toWork(bmp, false);
+      if (setting('review', '1') === '1') openReview(work, meta, false); else queueSave(work, meta, { contrast: false, m: null });
+    } catch (e) { setStatus(t('photo_failed', { e: (e && e.message) || (e && e.type) || e }), true); }
+  });
+  window.addEventListener('resize', () => { if (!$('camModal').classList.contains('hidden')) { drawCamOverlay(); drawLevel(); } if (rv) layoutReview(); });
+  // keep the live contrast preview in step with the view
+  setInterval(() => { if (!$('camModal').classList.contains('hidden')) updateCamButtons(); }, 700);
+
+  // ---------- review after the shot: keep / retake, contrast, view, track size ----------
+  const HM = window.HFMeasure;
+  let rv = null; // { work, meta, contrast, view, disp, dispC, k, m }
+  function openReview(work, meta, measure) {
+    rv = { work, meta, contrast: contrastOn(meta.view), view: meta.view, k: 1, m: null, drag: null, msg: '' };
+    $('rv').classList.remove('hidden');
+    renderReviewBar();
+    layoutReview();
+    if (measure) startMeasure();
+  }
+  function closeReview() { $('rv').classList.add('hidden'); rv = null; }
+  function layoutReview() {
+    const st = $('rvStage'), cv = $('rvCanvas');
+    const W = st.clientWidth, H = st.clientHeight, w = rv.work.width, h = rv.work.height;
+    const k = Math.min(W / w, H / h), dpr = Math.min(2, window.devicePixelRatio || 1);
+    rv.k = k * dpr; rv.dpr = dpr;
+    cv.width = Math.round(w * rv.k); cv.height = Math.round(h * rv.k);
+    cv.style.width = Math.round(w * k) + 'px'; cv.style.height = Math.round(h * k) + 'px';
+    rv.disp = null; rv.dispC = null;
+    drawReview();
+  }
+  function dispBase() {
+    const key = rv.contrast ? 'dispC' : 'disp';
+    if (!rv[key]) {
+      const c = document.createElement('canvas'); c.width = $('rvCanvas').width; c.height = $('rvCanvas').height;
+      const x = c.getContext('2d'); x.drawImage(rv.work, 0, 0, c.width, c.height);
+      if (rv.contrast && HM) { const id = x.getImageData(0, 0, c.width, c.height); HM.enhanceContrast(id, { strength: 1 }); x.putImageData(id, 0, 0); }
+      rv[key] = c;
+    }
+    return rv[key];
+  }
+  function renderReviewBar() {
+    $('rvContrast').classList.toggle('on', rv.contrast);
+    $('rvMeasure').classList.toggle('on', !!rv.m);
+    const tl = rv.meta.pitch_deg != null ? `${t('lvl_pitch')} ${Math.round(rv.meta.pitch_deg)}°` : t('lvl_none');
+    $('rvInfo').textContent = `${t('pt_no')}${cam.point.point_no} · ${tl}`;
+    $('rvViews').innerHTML = ['h', 'down', 'up', 'obl'].map((v) => `<button type="button" class="chip${rv.view === v ? ' sel' : ''}" data-v="${v}">${esc(viewLabel(v))}</button>`).join('');
+    $('rvMsg').textContent = rv.msg || '';
+    $('rvMeasureBar').classList.toggle('hidden', !rv.m);
+    $('rvLenRow').classList.toggle('hidden', !(rv.m && rv.m.mode === 'object'));
+    $('rvRot').classList.toggle('hidden', !(rv.m && rv.m.fr));
+  }
+  $('rvViews').addEventListener('click', (e) => { const b = e.target.closest('[data-v]'); if (!b) return; rv.view = b.dataset.v; renderReviewBar(); });
+  $('rvContrast').addEventListener('click', () => { rv.contrast = !rv.contrast; renderReviewBar(); drawReview(); });
+  $('rvRetake').addEventListener('click', () => closeReview());
+  $('rvKeep').addEventListener('click', () => {
+    const r = rv; closeReview();
+    const m = r.m && r.m.fr && r.m.H ? r.m : null;
+    queueSave(r.work, Object.assign(r.meta, { view: r.view }), { contrast: r.contrast, m });
+  });
+  $('rvMeasure').addEventListener('click', () => { if (rv.m) { rv.m = null; rv.msg = ''; renderReviewBar(); drawReview(); } else startMeasure(); });
+
+  // measurement: plane coordinates in cm; H maps plane -> work-canvas px
+  const CORN = [[-1, -1], [1, -1], [1, 1], [-1, 1]];
+  function frameCorners(fr) {
+    const c = Math.cos(fr.ang), s = Math.sin(fr.ang);
+    return CORN.map(([a, b]) => { const x = a * fr.w / 2, y = b * fr.h / 2; return [fr.cx + x * c - y * s, fr.cy + x * s + y * c]; });
+  }
+  const toLocal = (fr, P) => { const dx = P[0] - fr.cx, dy = P[1] - fr.cy, c = Math.cos(-fr.ang), s = Math.sin(-fr.ang); return [dx * c - dy * s, dx * s + dy * c]; };
+  const fromLocal = (fr, l) => { const c = Math.cos(fr.ang), s = Math.sin(fr.ang); return [fr.cx + l[0] * c - l[1] * s, fr.cy + l[0] * s + l[1] * c]; };
+  function initFrame(m) {
+    const w = rv.work.width, h = rv.work.height;
+    const Hi = HM.invertH(m.H);
+    const c = HM.applyH(Hi, w / 2, h / 2), c2 = HM.applyH(Hi, w / 2 + 50, h / 2);
+    const ppc = HM.localScale(m.H, c[0], c[1]);
+    m.fr = { cx: c[0], cy: c[1], w: Math.max(2, Math.round(0.42 * Math.min(w, h) / ppc)), h: Math.max(2, Math.round(0.6 * Math.min(w, h) / ppc)), ang: Math.atan2(c2[1] - c[1], c2[0] - c[0]) };
+  }
+  function startMeasure() {
+    if (!HM) { toast('measure.js', true); return; }
+    rv.msg = t('measure_search'); renderReviewBar();
+    setTimeout(() => {
+      let det = null;
+      try { det = HM.detectCard(rv.work); } catch (_) { det = null; }
+      if (det && det.H) {
+        rv.m = { mode: 'card', H: det.H, card: det.corners, ppc: det.pxPerCm };
+        initFrame(rv.m);
+        rv.msg = t('measure_card', { p: fmt1(det.pxPerCm) });
+      } else {
+        rv.m = { mode: 'object', pts: [], len: Number(lsGet('obj_len') || CARD_CM), H: null, fr: null };
+        rv.msg = t('measure_obj');
+        $('rvLen').value = rv.m.len;
+      }
+      if (rv.meta.nadir_deg != null && rv.meta.nadir_deg > 20) rv.msg += ' · ' + t('measure_tilt', { d: Math.round(rv.meta.nadir_deg) });
+      renderReviewBar(); drawReview();
+    }, 30);
+  }
+  function objectH() {
+    const m = rv.m; if (m.pts.length < 2 || !(m.len > 0)) return;
+    const d = Math.hypot(m.pts[1][0] - m.pts[0][0], m.pts[1][1] - m.pts[0][1]);
+    if (d < 5) return;
+    const s = d / m.len, old = m.H ? m.H[0] : 0;
+    m.H = [s, 0, 0, 0, s, 0, 0, 0, 1]; m.ppc = s;
+    // keep the frame where it is on the photo: only its size in cm follows the new scale
+    if (old && m.fr) { const f = old / s; m.fr.cx *= f; m.fr.cy *= f; m.fr.w *= f; m.fr.h *= f; } else initFrame(m);
+  }
+  $('rvLen').addEventListener('change', () => { const v = Number(String($('rvLen').value).replace(',', '.')); if (v > 0) { rv.m.len = v; lsSet('obj_len', String(v)); objectH(); drawReview(); } });
+  $('rvLenChips').addEventListener('click', (e) => { const b = e.target.closest('[data-l]'); if (!b) return; $('rvLen').value = b.dataset.l; $('rvLen').dispatchEvent(new Event('change')); });
+  $('rvRotL').addEventListener('click', () => { rv.m.fr.ang -= 15 * D2R; drawReview(); });
+  $('rvRotR').addEventListener('click', () => { rv.m.fr.ang += 15 * D2R; drawReview(); });
+  function rulerStep(L) { const minor = L <= 30 ? 1 : L <= 80 ? 2 : L <= 200 ? 5 : 10; return { minor, label: { 1: 5, 2: 10, 5: 25, 10: 50 }[minor] }; }
+  // rulers along the top and left sides of the frame, drawn in plane cm and projected through H (perspective-correct)
+  function drawMeasureOverlay(ctx, toPx, m, opt) {
+    const fr = m.fr, L = Math.max(fr.w, fr.h), bw = Math.max(0.8, Math.min(6, 0.08 * L)), gap = bw * 0.3;
+    const P = (lx, ly) => toPx(fromLocal(fr, [lx, ly]));
+    const poly = (pts, fill, stroke, lw) => { ctx.beginPath(); pts.forEach((p, i) => (i ? ctx.lineTo(p[0], p[1]) : ctx.moveTo(p[0], p[1]))); ctx.closePath(); if (fill) { ctx.fillStyle = fill; ctx.fill(); } if (stroke) { ctx.strokeStyle = stroke; ctx.lineWidth = lw; ctx.stroke(); } };
+    const ppx = Math.hypot(...[0, 1].map((i) => P(1, 0)[i] - P(0, 0)[i])) || 1; // px per cm near the centre
+    const lw = Math.max(2, opt.lw || ppx * 0.08);
+    const x0 = -fr.w / 2, y0 = -fr.h / 2, { minor, label } = rulerStep(L);
+    // top ruler
+    poly([P(x0, y0 - gap - bw), P(x0 + fr.w, y0 - gap - bw), P(x0 + fr.w, y0 - gap), P(x0, y0 - gap)], 'rgba(255,255,255,0.88)', '#000', Math.max(1, lw * 0.4));
+    poly([P(x0 - gap - bw, y0), P(x0 - gap, y0), P(x0 - gap, y0 + fr.h), P(x0 - gap - bw, y0 + fr.h)], 'rgba(255,255,255,0.88)', '#000', Math.max(1, lw * 0.4));
+    ctx.strokeStyle = '#000'; ctx.fillStyle = '#000';
+    const fs = Math.max(10, bw * ppx * 0.42);
+    ctx.font = `700 ${fs}px system-ui,sans-serif`; ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+    for (let v = 0; v <= fr.w + 1e-6; v += minor) {
+      const big = Math.abs(v / label - Math.round(v / label)) < 1e-6, len = big ? 0.6 : 0.32;
+      const a = P(x0 + v, y0 - gap), b = P(x0 + v, y0 - gap - bw * len);
+      ctx.lineWidth = Math.max(1, lw * (big ? 0.45 : 0.3)); ctx.beginPath(); ctx.moveTo(a[0], a[1]); ctx.lineTo(b[0], b[1]); ctx.stroke();
+      if (big && v > 0 && fr.w - v > minor * 0.9) { const q = P(x0 + v, y0 - gap - bw * 0.8); ctx.fillText(String(v), q[0], q[1]); }
+    }
+    for (let v = 0; v <= fr.h + 1e-6; v += minor) {
+      const big = Math.abs(v / label - Math.round(v / label)) < 1e-6, len = big ? 0.6 : 0.32;
+      const a = P(x0 - gap, y0 + v), b = P(x0 - gap - bw * len, y0 + v);
+      ctx.lineWidth = Math.max(1, lw * (big ? 0.45 : 0.3)); ctx.beginPath(); ctx.moveTo(a[0], a[1]); ctx.lineTo(b[0], b[1]); ctx.stroke();
+      if (big && v > 0 && fr.h - v > minor * 0.9) { const q = P(x0 - gap - bw * 0.8, y0 + v); ctx.fillText(String(v), q[0], q[1]); }
+    }
+    // frame
+    ctx.setLineDash([lw * 3, lw * 2]);
+    poly(frameCorners(fr).map(toPx), null, '#ffd54f', lw);
+    ctx.setLineDash([]);
+    // dimension labels
+    const lab = (txt, p) => { ctx.font = `800 ${fs * 1.1}px system-ui,sans-serif`; const w = ctx.measureText(txt).width + fs * 0.6; ctx.fillStyle = 'rgba(0,0,0,0.72)'; ctx.fillRect(p[0] - w / 2, p[1] - fs * 0.75, w, fs * 1.5); ctx.fillStyle = '#ffd54f'; ctx.fillText(txt, p[0], p[1]); };
+    lab(`${fmt1(fr.w)} ${t('cm')}`, P(0, y0 - gap - bw - bw * 0.9));
+    lab(`${fmt1(fr.h)} ${t('cm')}`, P(x0 - gap - bw - bw * 1.6, 0));
+  }
+  function drawReview() {
+    if (!rv) return;
+    const cv = $('rvCanvas'), ctx = cv.getContext('2d');
+    ctx.clearRect(0, 0, cv.width, cv.height);
+    ctx.drawImage(dispBase(), 0, 0);
+    const m = rv.m; if (!m) return;
+    const k = rv.k, R = 13 * rv.dpr;
+    const dot = (p, col) => { ctx.beginPath(); ctx.arc(p[0], p[1], R, 0, 2 * Math.PI); ctx.fillStyle = col; ctx.fill(); ctx.lineWidth = 2 * rv.dpr; ctx.strokeStyle = '#000'; ctx.stroke(); };
+    if (m.mode === 'card' && m.card) { ctx.beginPath(); m.card.forEach((p, i) => (i ? ctx.lineTo(p[0] * k, p[1] * k) : ctx.moveTo(p[0] * k, p[1] * k))); ctx.closePath(); ctx.strokeStyle = '#00e5ff'; ctx.lineWidth = 3 * rv.dpr; ctx.stroke(); }
+    if (m.mode === 'object') {
+      if (m.pts.length === 2) { ctx.beginPath(); ctx.moveTo(m.pts[0][0] * k, m.pts[0][1] * k); ctx.lineTo(m.pts[1][0] * k, m.pts[1][1] * k); ctx.strokeStyle = '#00e5ff'; ctx.lineWidth = 3 * rv.dpr; ctx.stroke(); }
+      m.pts.forEach((p) => dot([p[0] * k, p[1] * k], '#00e5ff'));
+    }
+    if (m.H && m.fr) {
+      const toPx = (pl) => { const q = HM.applyH(m.H, pl[0], pl[1]); return [q[0] * k, q[1] * k]; };
+      drawMeasureOverlay(ctx, toPx, m, { lw: 2.5 * rv.dpr });
+      frameCorners(m.fr).forEach((c) => dot(toPx(c), '#fff'));
+      dot(toPx(rotHandle(m.fr)), '#ffd54f');
+    }
+  }
+  const rotHandle = (fr) => fromLocal(fr, [0, fr.h / 2 + Math.max(1, 0.18 * Math.max(fr.w, fr.h))]);
+  function evPx(e) { const r = $('rvCanvas').getBoundingClientRect(); return [(e.clientX - r.left) * rv.dpr, (e.clientY - r.top) * rv.dpr]; }
+  $('rvCanvas').addEventListener('pointerdown', (e) => {
+    if (!rv || !rv.m) return;
+    const m = rv.m, k = rv.k, px = evPx(e), raw = [px[0] / k, px[1] / k], near = (q) => Math.hypot(q[0] - px[0], q[1] - px[1]) < 30 * rv.dpr;
+    $('rvCanvas').setPointerCapture(e.pointerId);
+    if (m.mode === 'object') {
+      const i = m.pts.findIndex((p) => near([p[0] * k, p[1] * k]));
+      if (i >= 0) { rv.drag = { type: 'pt', i }; return; }
+      if (m.pts.length < 2) { m.pts.push(raw); if (m.pts.length === 2) { objectH(); rv.msg = t('measure_frame'); renderReviewBar(); } drawReview(); rv.drag = { type: 'pt', i: m.pts.length - 1 }; return; }
+    }
+    if (!m.H || !m.fr) return;
+    const toPx = (pl) => { const q = HM.applyH(m.H, pl[0], pl[1]); return [q[0] * k, q[1] * k]; };
+    const Hi = HM.invertH(m.H), plane = HM.applyH(Hi, raw[0], raw[1]);
+    const cs = frameCorners(m.fr);
+    const ci = cs.findIndex((c) => near(toPx(c)));
+    if (ci >= 0) { rv.drag = { type: 'corner', i: ci, Q: cs[(ci + 2) % 4] }; return; }
+    if (near(toPx(rotHandle(m.fr)))) { rv.drag = { type: 'rot' }; return; }
+    const l = toLocal(m.fr, plane);
+    if (Math.abs(l[0]) <= m.fr.w / 2 && Math.abs(l[1]) <= m.fr.h / 2) rv.drag = { type: 'move', P: plane, c: [m.fr.cx, m.fr.cy] };
+  });
+  $('rvCanvas').addEventListener('pointermove', (e) => {
+    if (!rv || !rv.drag) return;
+    const m = rv.m, d = rv.drag, px = evPx(e), raw = [px[0] / rv.k, px[1] / rv.k];
+    if (d.type === 'pt') { m.pts[d.i] = raw; objectH(); drawReview(); return; }
+    const plane = HM.applyH(HM.invertH(m.H), raw[0], raw[1]), fr = m.fr;
+    if (d.type === 'move') { fr.cx = d.c[0] + plane[0] - d.P[0]; fr.cy = d.c[1] + plane[1] - d.P[1]; }
+    else if (d.type === 'rot') { fr.ang = Math.atan2(plane[1] - fr.cy, plane[0] - fr.cx) - Math.PI / 2; }
+    else if (d.type === 'corner') {
+      const c = Math.cos(-fr.ang), s = Math.sin(-fr.ang), dx = plane[0] - d.Q[0], dy = plane[1] - d.Q[1];
+      const lx = dx * c - dy * s, ly = dx * s + dy * c;
+      fr.w = Math.max(0.5, Math.abs(lx)); fr.h = Math.max(0.5, Math.abs(ly));
+      fr.cx = (plane[0] + d.Q[0]) / 2; fr.cy = (plane[1] + d.Q[1]) / 2;
+    }
+    drawReview();
+  });
+  const endDrag = () => { if (rv) rv.drag = null; };
+  $('rvCanvas').addEventListener('pointerup', endDrag);
+  $('rvCanvas').addEventListener('pointercancel', endDrag);
+
+  // ---------- stamp (band below the photo), EXIF, save ----------
+  function levelText(meta) {
+    if (meta.pitch_deg == null) return meta.view ? viewLabel(meta.view) : t('lvl_none');
+    const sp = (x) => (x > 0 ? '+' : '') + Math.round(x);
+    if (meta.view === 'down') return `${t('lvl_pitch')} ${sp(meta.pitch_deg)}° (${t('lvl_dev')} ${Math.round(meta.nadir_deg)}°) · ${viewLabel('down')}`;
+    return `${t('lvl_pitch')} ${sp(meta.pitch_deg)}° · ${t('lvl_roll')} ${Math.abs(Math.round(meta.roll_deg))}° · ${viewLabel(meta.view)}`;
+  }
+  function composeFinal(work, meta, opts, info) {
+    const w = work.width, h = work.height;
+    const fs = Math.max(16, Math.round(w / 58)), lh = Math.round(fs * 1.38), pd = Math.round(fs * 0.6);
+    const m = opts.m;
+    const size = m ? ` · ${t('st_track')} ${fmt1(Math.max(m.fr.w, m.fr.h))} × ${fmt1(Math.min(m.fr.w, m.fr.h))} ${t('cm')} (${m.mode === 'card' ? t('st_card') : t('st_obj', { l: fmt1(m.len) })})` : '';
+    const lines = [
+      [`${t('pt_word')} ${t('pt_no')}${info.point_no} · ${t('ph_word')} ${t('ph_no')}${info.seq}`, `  ·  ${info.filename}  ·  ${meta.datetime_local}`],
+      [`${meta.latitude != null ? meta.latitude.toFixed(6) + ', ' + meta.longitude.toFixed(6) : 'no GPS'}${meta.accuracy_m != null ? ' ±' + Math.round(meta.accuracy_m) + ' m' : ''}${meta.altitude_m != null ? '  h ' + Math.round(meta.altitude_m) + ' m' : ''}`],
+      [`${meta.heading_deg != null ? 'Az ' + Math.round(meta.heading_deg) + '° ' + meta.rumb_en + ' · ' + meta.rumb_ru + ' · ' + meta.rumb_zh + ' (magn.)' : 'Az: n/a'}  ·  ${info.class_code} ${info.class_name}`],
+      [levelText(meta) + size + (opts.contrast ? ` · ${t('st_contrast')}` : '')]
+    ];
+    const bh = lines.length * lh + pd * 2;
+    const cv = document.createElement('canvas'); cv.width = w; cv.height = h + bh;
+    const ctx = cv.getContext('2d');
+    ctx.drawImage(work, 0, 0);
+    if (opts.contrast && HM) { const id = ctx.getImageData(0, 0, w, h); HM.enhanceContrast(id, { strength: 1 }); ctx.putImageData(id, 0, 0); }
+    if (m) drawMeasureOverlay(ctx, (pl) => HM.applyH(m.H, pl[0], pl[1]), m, { lw: Math.max(3, w / 450) });
+    ctx.fillStyle = '#101510'; ctx.fillRect(0, h, w, bh);
+    ctx.textBaseline = 'top'; ctx.textAlign = 'left';
+    const iconW = lh * 2.6, maxW = w - 2 * pd - iconW;
+    lines.forEach((ln, i) => {
+      const y = h + pd + i * lh; let x = pd;
+      ln.forEach((part, j) => {
+        ctx.font = `${i === 0 && j === 0 ? '800' : '400'} ${fs}px system-ui, sans-serif`;
+        ctx.fillStyle = i === 3 ? '#b9f6ca' : '#fff';
+        ctx.fillText(part, x, y, Math.max(10, maxW - (x - pd))); x += Math.min(ctx.measureText(part).width, maxW);
+      });
+    });
+    // level icon on the right of the band
+    const R = lh * 1.1, cx = w - pd - R, cy = h + bh / 2;
+    ctx.lineWidth = Math.max(2, fs / 8); ctx.strokeStyle = '#fff';
+    ctx.beginPath(); ctx.arc(cx, cy, R, 0, 2 * Math.PI); ctx.stroke();
+    if (meta.pitch_deg != null) {
+      const ok = meta.view === 'down' ? meta.nadir_deg <= LVL_NADIR_OK : Math.abs(meta.roll_deg) <= LVL_ROLL_OK;
+      ctx.strokeStyle = ok ? '#66bb6a' : '#ffd54f'; ctx.fillStyle = ctx.strokeStyle;
+      if (meta.view === 'down') { const off = Math.min(R * 0.7, (meta.nadir_deg / 20) * R); ctx.beginPath(); ctx.arc(cx + off * 0.7, cy - off * 0.7, R * 0.28, 0, 2 * Math.PI); ctx.fill(); }
+      else { const a = (meta.roll_deg || 0) * D2R; ctx.beginPath(); ctx.moveTo(cx - R * 0.85 * Math.cos(a), cy - R * 0.85 * Math.sin(a)); ctx.lineTo(cx + R * 0.85 * Math.cos(a), cy + R * 0.85 * Math.sin(a)); ctx.stroke(); }
+    }
+    return cv;
+  }
+  function addExif(dataUrl, meta, info, opts) {
+    if (!window.piexif) return dataUrl;
+    try {
+      const d = meta.at;
       const exifDate = `${d.getFullYear()}:${pad(d.getMonth() + 1)}:${pad(d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())}:${pad(d.getSeconds())}`;
       const zeroth = {}, exif = {}, gps = {};
-      zeroth[piexif.ImageIFD.Make] = 'Habitat 32'; zeroth[piexif.ImageIFD.Software] = 'Habitat 32 PWA';
+      const m = opts.m;
+      const desc = `Point ${info.point_no} photo ${info.seq}; ${info.class_code}; heading ${meta.heading_deg != null ? Math.round(meta.heading_deg) + ' deg ' + meta.rumb_en + ' (magn.)' : 'n/a'}; pitch ${meta.pitch_deg != null ? Math.round(meta.pitch_deg) : 'n/a'}; roll ${meta.roll_deg != null ? Math.round(meta.roll_deg) : 'n/a'}; view ${meta.view || 'n/a'}; contrast ${opts.contrast ? 1 : 0}` + (m ? `; track ${Math.max(m.fr.w, m.fr.h).toFixed(1)} x ${Math.min(m.fr.w, m.fr.h).toFixed(1)} cm (${m.mode === 'card' ? 'card 5 cm' : 'object ' + m.len + ' cm'})` : '');
+      zeroth[piexif.ImageIFD.Make] = APP_NAME; zeroth[piexif.ImageIFD.Software] = `${APP_NAME} PWA v${APP_VERSION}`;
       zeroth[piexif.ImageIFD.Artist] = info.observer; zeroth[piexif.ImageIFD.Copyright] = `(c) ${d.getFullYear()} I. P. Kotlov, IEE RAS`;
-      zeroth[piexif.ImageIFD.ImageDescription] = `Point #${info.point_id} ${info.class_code} ${info.class_ru}; heading ${info.heading_deg != null ? Math.round(info.heading_deg) + ' deg ' + info.rumb_en : 'n/a'}`;
+      zeroth[piexif.ImageIFD.ImageDescription] = desc;
       zeroth[piexif.ImageIFD.Orientation] = 1;
-      exif[piexif.ExifIFD.DateTimeOriginal] = exifDate; exif[piexif.ExifIFD.DateTimeDigitized] = exifDate; exif[piexif.ExifIFD.UserComment] = info.filename;
-      if (info.latitude != null) {
+      exif[piexif.ExifIFD.DateTimeOriginal] = exifDate; exif[piexif.ExifIFD.DateTimeDigitized] = exifDate; exif[piexif.ExifIFD.UserComment] = `${info.filename}; ${desc}`;
+      if (meta.latitude != null) {
         gps[piexif.GPSIFD.GPSVersionID] = [2, 3, 0, 0];
-        gps[piexif.GPSIFD.GPSLatitudeRef] = info.latitude >= 0 ? 'N' : 'S'; gps[piexif.GPSIFD.GPSLatitude] = piexif.GPSHelper.degToDmsRational(Math.abs(info.latitude));
-        gps[piexif.GPSIFD.GPSLongitudeRef] = info.longitude >= 0 ? 'E' : 'W'; gps[piexif.GPSIFD.GPSLongitude] = piexif.GPSHelper.degToDmsRational(Math.abs(info.longitude));
-        if (info.altitude_m != null) { gps[piexif.GPSIFD.GPSAltitudeRef] = info.altitude_m >= 0 ? 0 : 1; gps[piexif.GPSIFD.GPSAltitude] = [Math.round(Math.abs(info.altitude_m) * 100), 100]; }
-        if (info.accuracy_m != null) gps[piexif.GPSIFD.GPSHPositioningError] = [Math.round(info.accuracy_m * 100), 100];
+        gps[piexif.GPSIFD.GPSLatitudeRef] = meta.latitude >= 0 ? 'N' : 'S'; gps[piexif.GPSIFD.GPSLatitude] = piexif.GPSHelper.degToDmsRational(Math.abs(meta.latitude));
+        gps[piexif.GPSIFD.GPSLongitudeRef] = meta.longitude >= 0 ? 'E' : 'W'; gps[piexif.GPSIFD.GPSLongitude] = piexif.GPSHelper.degToDmsRational(Math.abs(meta.longitude));
+        if (meta.altitude_m != null) { gps[piexif.GPSIFD.GPSAltitudeRef] = meta.altitude_m >= 0 ? 0 : 1; gps[piexif.GPSIFD.GPSAltitude] = [Math.round(Math.abs(meta.altitude_m) * 100), 100]; }
+        if (meta.accuracy_m != null) gps[piexif.GPSIFD.GPSHPositioningError] = [Math.round(meta.accuracy_m * 100), 100];
         gps[piexif.GPSIFD.GPSDateStamp] = `${d.getUTCFullYear()}:${pad(d.getUTCMonth() + 1)}:${pad(d.getUTCDate())}`;
         gps[piexif.GPSIFD.GPSTimeStamp] = [[d.getUTCHours(), 1], [d.getUTCMinutes(), 1], [d.getUTCSeconds(), 1]];
       }
-      if (info.heading_deg != null) { gps[piexif.GPSIFD.GPSImgDirectionRef] = 'M'; gps[piexif.GPSIFD.GPSImgDirection] = [Math.round(info.heading_deg * 100), 100]; }
+      if (meta.heading_deg != null) { gps[piexif.GPSIFD.GPSImgDirectionRef] = 'M'; gps[piexif.GPSIFD.GPSImgDirection] = [Math.round(meta.heading_deg * 100), 100]; }
       return piexif.insert(piexif.dump({ '0th': zeroth, 'Exif': exif, 'GPS': gps }), dataUrl);
     } catch (e) { return dataUrl; }
   }
@@ -1059,60 +1955,45 @@
     for (let i = 0; i < bin.length; i++) arr[i] = bin.charCodeAt(i);
     return new Blob([arr], { type: (meta.match(/data:([^;]+)/) || [])[1] || 'image/jpeg' });
   }
-  async function savePhoto(source, sw, sh) {
-    const p = selectedPoint();
-    if (!p) return;
-    const now = new Date();
-    const seq = photos.filter((x) => x.point_id === p.id).length + 1;
-    const h = (heading != null && Date.now() - headingAt < 15000) ? heading : null;
-    const r = h != null ? rumbOf(h) : null;
-    const c = lastFix ? lastFix.coords : null;
-    const info = {
-      observer, date_local: todayKey(now), point_id: p.id, seq,
-      filename: `${safeName(observer)}-${fileDate(now)}-${p.id}-${seq}.jpg`,
-      datetime_utc: now.toISOString(), datetime_local: localDateTime(now),
-      latitude: c ? c.latitude : (p.latitude ?? null), longitude: c ? c.longitude : (p.longitude ?? null),
-      altitude_m: c && c.altitude != null ? c.altitude : null, accuracy_m: c && c.accuracy != null ? c.accuracy : null,
-      heading_deg: h, rumb_en: r ? r.en : '', rumb_ru: r ? r.ru : '', rumb_zh: r ? r.zh : '',
-      class_code: habitatCode(p), class_ru: p.type_ru || p.class_ru || p.class_en || ''
-    };
-    const blob = dataUrlToBlob(addExif(stampAndEncode(source, sw, sh, info), info));
-    const rec = Object.assign({}, info, { blob });
-    delete rec.datetime_local; delete rec.class_code; delete rec.class_ru;
-    rec.id = await dbAdd('photos', rec);
-    photos.push(rec);
-    vibrate(40);
-    refreshPhotoUi(p.id);
-    mirrorFiles();
-    try { await outboxPut(`${dayDir()}/photos/${info.filename}`, blob); } catch (_) {}
-    markDirty('data');
-    drawCamOverlay();
-    setStatus(t('photo_saved', { f: info.filename }) + (h != null ? ` (${Math.round(h)}° ${rumbLabel(r)})` : ''));
+  let saveQ = Promise.resolve(), saving = 0;
+  function queueSave(work, meta, opts) {
+    const p = cam.point, dd = cam.dd;
+    if (p.photo_next == null) p.photo_next = dd.photos.filter((x) => x.point_id === p.id).reduce((mx, x) => Math.max(mx, x.seq || 0), 0) + 1;
+    const seq = p.photo_next++;
+    dbPut('points', p).catch(() => {});
+    saving++; $('camBusy').classList.remove('hidden');
+    saveQ = saveQ.then(() => savePhoto(work, meta, opts, p, dd, seq)).catch((e) => setStatus(t('photo_failed', { e: (e && e.message) || e }), true)).finally(() => { if (--saving <= 0) $('camBusy').classList.add('hidden'); });
   }
-  $('takePhoto').addEventListener('click', openCamera);
-  $('camClose').addEventListener('click', closeCamera);
-  $('camShutter').addEventListener('click', async () => {
-    const v = $('camVideo');
-    if (!v.videoWidth) return;
-    $('camShutter').disabled = true;
-    try { await savePhoto(v, v.videoWidth, v.videoHeight); } finally { $('camShutter').disabled = false; }
-  });
-  $('photoFile').addEventListener('change', async () => {
-    const f = $('photoFile').files[0];
-    $('photoFile').value = '';
-    if (!f) return;
-    try {
-      let bmp;
-      try { bmp = await createImageBitmap(f, { imageOrientation: 'from-image' }); }
-      catch (_) { bmp = await new Promise((res, rej) => { const im = new Image(); im.onload = () => res(im); im.onerror = rej; im.src = URL.createObjectURL(f); }); }
-      await savePhoto(bmp, bmp.width || bmp.naturalWidth, bmp.height || bmp.naturalHeight);
-    } catch (e) { setStatus(t('photo_failed', { e: (e && e.message) || (e && e.type) || e }), true); }
-  });
-  window.addEventListener('resize', () => { if (!$('camModal').classList.contains('hidden')) drawCamOverlay(); });
+  async function savePhoto(work, meta, opts, p, dd, seq) {
+    await loadScript('vendor/piexif.js').catch(() => {});
+    const info = { observer, point_no: p.point_no, seq, filename: `${safeName(observer)}-${fileDate(dayDate(dd.day))}-${p.point_no}-${seq}.jpg`, class_code: habitatCode(p), class_name: className(p) };
+    const cv = composeFinal(work, meta, opts, info);
+    const blob = dataUrlToBlob(addExif(cv.toDataURL('image/jpeg', JPEG_Q), meta, info, opts));
+    const m = opts.m;
+    const rec = {
+      observer, date_local: dd.day, point_id: p.id, point_no: p.point_no, seq, filename: info.filename, datetime_utc: meta.datetime_utc,
+      latitude: meta.latitude, longitude: meta.longitude, altitude_m: meta.altitude_m, accuracy_m: meta.accuracy_m,
+      heading_deg: meta.heading_deg, rumb_en: meta.rumb_en, rumb_ru: meta.rumb_ru, rumb_zh: meta.rumb_zh,
+      pitch_deg: meta.pitch_deg, roll_deg: meta.roll_deg, view: meta.view, contrast: !!opts.contrast,
+      track_length_cm: m ? Math.max(m.fr.w, m.fr.h) : null, track_width_cm: m ? Math.min(m.fr.w, m.fr.h) : null,
+      scale_ref: m ? m.mode : 'none', scale_px_per_cm: m ? m.ppc : null, width_px: cv.width, height_px: cv.height, blob
+    };
+    rec.id = await dbAdd('photos', rec);
+    dd.photos.push(rec);
+    vibrate(40);
+    if (dd === T) { refreshPhotoUi(p.id); mirrorFiles(); }
+    if (dd === V) renderPointList();
+    try { await outboxPut(`${dayDir(dd.day)}/photos/${info.filename}`, blob); } catch (_) {}
+    markDirty('data', dd.day);
+    drawCamOverlay();
+    if (ed && ed.p === p) renderEdit();
+    const msg = t('photo_saved', { f: info.filename }) + (meta.heading_deg != null ? ` (${Math.round(meta.heading_deg)}° ${rumbLabel(rumbOf(meta.heading_deg))})` : '') + (m ? ` · ${fmt1(rec.track_length_cm)} × ${fmt1(rec.track_width_cm)} ${t('cm')}` : '');
+    setStatus(msg); statusHold = Date.now() + 5000;
+    if (!$('camModal').classList.contains('hidden')) toast(msg);
+  }
+  $('takePhoto').addEventListener('click', () => openCamera());
 
-  // ---------- share: ZIP to Downloads, then Web Share ----------
-  // Android Chrome only shares "safe" file types (.csv, .txt, images, .pdf); a .zip is rejected with NotAllowedError.
-  // iOS shares any file. So: always save the ZIP to Downloads, then try to share it; on rejection offer CSV / photos.
+  // ---------- share: ZIP of the day shown, then Web Share ----------
   const canShareFiles = (files) => !!(navigator.share && navigator.canShare && navigator.canShare({ files }));
   function shareFiles(files, title) {
     return navigator.share({ files, title })
@@ -1121,8 +2002,9 @@
   }
   $('share').addEventListener('click', async () => {
     if (!observer) return;
-    const name = `${fileBase()}.zip`;
-    const blob = await buildZipBlob();
+    const name = `${fileBase(V.day)}.zip`;
+    setStatus(t('zip_building'));
+    const blob = await buildZipBlob(V);
     downloadBlob(blob, name);
     setStatus(t('zip_saved', { f: name }));
     const zipFile = new File([blob], name, { type: 'application/zip' });
@@ -1130,21 +2012,22 @@
       try { await navigator.share({ files: [zipFile], title: name }); setStatus(t('shared', { f: name })); return; }
       catch (e) { if (e && e.name === 'AbortError') { setStatus(t('share_cancel')); return; } }
     }
-    $('shareModal').classList.remove('hidden'); // ZIP not shareable here: offer the permitted types
+    $('shareModal').classList.remove('hidden');
   });
   $('sharePoints').addEventListener('click', () => {
     $('shareModal').classList.add('hidden');
-    const f = new File([buildCsv()], `${fileBase()}.csv`, { type: 'text/csv' });
-    if (!canShareFiles([f])) { setStatus(t('share_unsupported'), true); return; }
-    shareFiles([f], f.name);
+    const b = fileBase(V.day);
+    const files = [new File([buildCsv(V)], `${b}.csv`, { type: 'text/csv' }), new File([buildAnimalsCsv(V)], `${b}-animals.csv`, { type: 'text/csv' })];
+    if (!canShareFiles(files)) { setStatus(t('share_unsupported'), true); return; }
+    shareFiles(files, b);
   });
   $('sharePhotos').addEventListener('click', () => {
     $('shareModal').classList.add('hidden');
-    const p = selectedPoint();
-    const files = photos.filter((x) => p && x.point_id === p.id).map((x) => new File([x.blob], x.filename, { type: 'image/jpeg' }));
+    const p = V === T ? selectedPoint() : V.points[V.points.length - 1];
+    const files = V.photos.filter((x) => p && x.point_id === p.id).map((x) => new File([x.blob], x.filename, { type: 'image/jpeg' }));
     if (!files.length) { setStatus(t('no_photos'), true); return; }
     if (!canShareFiles(files)) { setStatus(t('share_unsupported'), true); return; }
-    shareFiles(files, `${fileBase()} #${p.id}`);
+    shareFiles(files, `${fileBase(V.day)} ${t('pt_no')}${p.point_no}`);
   });
   $('shareCancel').addEventListener('click', () => $('shareModal').classList.add('hidden'));
 
@@ -1168,13 +2051,12 @@
   applyLang();
   (async function boot() {
     try { db = await openDb(); } catch (e) { setStatus(t('db_fail', { e: e.message }), true); return; }
-    await initOpfs();
-    await initSync();
-    await loadStoredDb();
+    await Promise.all([initOpfs(), initSync(), loadStoredDb()]);
     refreshDynamicTexts(); showVersion();
     $('dateLabel').textContent = todayKey();
     showObserverModal();
-    refreshHabitatDb(true);
+    idle(() => refreshHabitatDb(true), 5000);
     setInterval(() => refreshHabitatDb(false), 30 * 60000);
   })();
+  window.__hf = { get T() { return T; }, get V() { return V; }, cam, HM, openReview, viewOf, composeFinal }; // test hook
 })();

@@ -1,14 +1,14 @@
 {
-  "name": "Habitat 32",
-  "short_name": "Habitat 32",
-  "description": "Habitat 32 — record classified GPS points and a daily track; export CSV, GPX and ZIP. © Ivan Kotlov, IEE RAS.",
+  "name": "Habitat/Footprint",
+  "short_name": "Footprint",
+  "description": "Habitat/Footprint — field app: GPS points with habitat classes, animal signs, daily track, photos with level and track-size rulers; CSV/GPX/ZIP export and Yandex Disk upload. © Ivan Kotlov, IEE RAS.",
   "start_url": "./index.html",
   "scope": "./",
   "display": "standalone",
   "orientation": "portrait",
   "background_color": "#0d1710",
   "theme_color": "#1b5e20",
-  "lang": "en",
+  "lang": "ru",
   "icons": [
     {
       "src": "icon-192.png",
@@ -28,5 +28,6 @@
       "type": "image/svg+xml",
       "purpose": "any"
     }
-  ]
+  ],
+  "id": "./?app=habitat-footprint"
 }
