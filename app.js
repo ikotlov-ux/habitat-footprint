@@ -1,4 +1,4 @@
-/* Habitat/Footprint — field points, animal signs, track and photos (fork of Habitat 32).
+﻿/* Habitat/Footprint вЂ” field points, animal signs, track and photos (fork of Habitat 32).
  * OpenLayers map with offline tiles, geolocation, IndexedDB + OPFS storage, CSV/GPX/ZIP export,
  * Web Share, in-app camera with compass, level, contrast and track measurement (5 cm reference card),
  * automatic upload to Yandex Disk. UI languages: Russian / Chinese (i18n.js). Static, no build step. Requires HTTPS.
@@ -7,7 +7,7 @@
   'use strict';
 
   // ---------- constants ----------
-  const APP_VERSION = '40';
+  const APP_VERSION = '41';
   const APP_NAME = 'Habitat/Footprint';
   const LS = 'hf_';                                 // localStorage prefix (old app used fp_)
   const TRACK_MIN_SECONDS = 5;
@@ -15,9 +15,10 @@
   const DB_NAME = 'habitat-footprint';
   const DB_VERSION = 1;
   const OLD_DB_NAME = 'field-points';               // Habitat 32 (read-only import)
-  const YD_ROOT = 'IPEE/HabitatFootprint';         // Yandex Disk folder
+  const YD_ROOT = 'IPEE/Habitat32';         // Yandex Disk folder
   const YD_CLIENT_ID = '1a41c4a990134194996b23e022088a33'; // Yandex OAuth app "Habitat 32"
-  const SYNC_DEBOUNCE_MS = 150 * 1000;
+  const SYNC_DEBOUNCE_MS = 15 * 1000;
+  const SYNC_MAX_WAIT_MS = 120 * 1000;
   const SYNC_TRACK_MS = 15 * 60 * 1000;
   const SYNC_BACKOFF_MIN = [1, 2, 5, 10];
   const PREFETCH_ZOOMS = [15, 14, 13, 12, 11, 10];
@@ -27,10 +28,10 @@
   const CAM_FOV_H = 50;
   const MAX_SIDE = 4000;                            // longest side of a saved photo, px
   const JPEG_Q = 0.92;
-  const VIEW_H_MAX = 20;                            // |pitch| <= 20° -> horizontal (habitat)
-  const VIEW_DOWN_MAX = -45;                        // pitch <= -45° -> from above (track or a chain of tracks)
-  const VIEW_UP_MIN = 45;                           // pitch >= 45° -> upwards (canopy)
-  const LVL_ROLL_OK = 2, LVL_NADIR_OK = 10;         // level turns green: horizon roll <= 2°, from above <= 10° from plumb
+  const VIEW_H_MAX = 20;                            // |pitch| <= 20В° -> horizontal (habitat)
+  const VIEW_DOWN_MAX = -45;                        // pitch <= -45В° -> from above (track or a chain of tracks)
+  const VIEW_UP_MIN = 45;                           // pitch >= 45В° -> upwards (canopy)
+  const LVL_ROLL_OK = 2, LVL_NADIR_OK = 10;         // level turns green: horizon roll <= 2В°, from above <= 10В° from plumb
   const FAV_HALF_LIFE_D = 3;
   const CARD_CM = 5;
 
@@ -211,7 +212,7 @@
   loadDbObject(window.HABITAT_DB);
   function showVersion() {
     const g = DB.generated ? new Date(DB.generated) : null;
-    $('verLabel').textContent = `v${APP_VERSION}` + (g && !isNaN(g) ? ` · ${t('db_short')} ${pad(g.getDate())}.${pad(g.getMonth() + 1)}.${g.getFullYear()}` : '');
+    $('verLabel').textContent = `v${APP_VERSION}` + (g && !isNaN(g) ? ` В· ${t('db_short')} ${pad(g.getDate())}.${pad(g.getMonth() + 1)}.${g.getFullYear()}` : '');
   }
   // The app starts from the cached habitats.js (fast), then checks the network in the background and hot-swaps.
   let dbCheckAt = 0;
@@ -245,7 +246,7 @@
   if (region && !DB.regions.some((r) => r.id === region)) region = '';
   const regionById = (id) => DB.regions.find((r) => r.id === id);
   const L = (o) => (o ? (lang === 'zh' && o.zh ? o.zh : o.ru) : '');
-  // habitat option: { value, cls, type, rec } — class-level entries plus region types
+  // habitat option: { value, cls, type, rec } вЂ” class-level entries plus region types
   function habitatOptions(rid) {
     const out = [];
     for (const c of DB.classes) {
@@ -307,8 +308,8 @@
 
   // ---------- compass + level ----------
   const RUMBS = [
-    { en: 'N', ru: 'С', zh: '北' }, { en: 'NE', ru: 'СВ', zh: '东北' }, { en: 'E', ru: 'В', zh: '东' }, { en: 'SE', ru: 'ЮВ', zh: '东南' },
-    { en: 'S', ru: 'Ю', zh: '南' }, { en: 'SW', ru: 'ЮЗ', zh: '西南' }, { en: 'W', ru: 'З', zh: '西' }, { en: 'NW', ru: 'СЗ', zh: '西北' }
+    { en: 'N', ru: 'РЎ', zh: 'еЊ—' }, { en: 'NE', ru: 'РЎР’', zh: 'дёњеЊ—' }, { en: 'E', ru: 'Р’', zh: 'дёњ' }, { en: 'SE', ru: 'Р®Р’', zh: 'дёњеЌ—' },
+    { en: 'S', ru: 'Р®', zh: 'еЌ—' }, { en: 'SW', ru: 'Р®Р—', zh: 'иҐїеЌ—' }, { en: 'W', ru: 'Р—', zh: 'иҐї' }, { en: 'NW', ru: 'РЎР—', zh: 'иҐїеЊ—' }
   ];
   function rumbOf(h) { return RUMBS[Math.round(((h % 360) + 360) % 360 / 45) % 8]; }
   const rumbLabel = (r) => (lang === 'zh' ? r.zh : r.ru);
@@ -362,14 +363,14 @@
     window.addEventListener('deviceorientation', onOrient, true);
     window.addEventListener('deviceorientation', onTilt, true);
     compassOn = true;
-    $('compassState').textContent = `${t('compass')}: …`;
+    $('compassState').textContent = `${t('compass')}: вЂ¦`;
   }
   let camUiRaf = 0;
   function scheduleCamUi() { if (!camUiRaf) camUiRaf = requestAnimationFrame(() => { camUiRaf = 0; updateCompassUi(); }); }
   function updateCompassUi() {
-    $('compassState').textContent = heading == null ? `${t('compass')}: —` : `${t('compass')}: ${Math.round(heading)}° ${rumbLabel(rumbOf(heading))}`;
+    $('compassState').textContent = heading == null ? `${t('compass')}: вЂ”` : `${t('compass')}: ${Math.round(heading)}В° ${rumbLabel(rumbOf(heading))}`;
     if ($('camModal').classList.contains('hidden')) return;
-    if (heading == null) { $('camRumb').firstChild.nodeValue = '—'; $('camRumbSub').textContent = compassOn ? t('cam_wait') : t('cam_none'); }
+    if (heading == null) { $('camRumb').firstChild.nodeValue = 'вЂ”'; $('camRumbSub').textContent = compassOn ? t('cam_wait') : t('cam_none'); }
     else { $('camRumb').firstChild.nodeValue = rumbLabel(rumbOf(heading)); $('camRumbSub').textContent = `${Math.round(heading)}${t('cam_mag')}`; }
     $('roseDial').setAttribute('transform', `rotate(${heading == null ? 0 : -heading} 50 50)`);
     drawCamOverlay(); drawLevel();
@@ -392,7 +393,7 @@
       const x1 = Math.max(2, cx - half), x2 = Math.min(W - 2, cx + half);
       if (x2 - x1 < 4) return;
       s += `<rect x="${x1}" y="${inset}" width="${x2 - x1}" height="${H - inset * 2}" fill="rgba(255,213,79,0.08)" stroke="#ffd54f" stroke-width="2" stroke-dasharray="8 5"/>`;
-      s += `<text x="${(x1 + x2) / 2}" y="${inset + 18}" fill="#ffd54f" font-size="14" font-weight="700" text-anchor="middle">${t('ph_no')}${ph.seq} · ${Math.round(ph.heading_deg)}°</text>`;
+      s += `<text x="${(x1 + x2) / 2}" y="${inset + 18}" fill="#ffd54f" font-size="14" font-weight="700" text-anchor="middle">${t('ph_no')}${ph.seq} В· ${Math.round(ph.heading_deg)}В°</text>`;
     });
     for (let k = 0; k < 8; k++) {
       const a = k * 45, d = diff(a);
@@ -401,7 +402,7 @@
       const col = k === 0 ? '#e53935' : '#ffffff';
       s += `<line x1="${x}" y1="0" x2="${x}" y2="${H}" stroke="${col}" stroke-width="${k === 0 ? 3 : 2}" stroke-opacity="0.7"/>`;
       s += `<text x="${x}" y="${H * 0.3}" fill="${col}" font-size="22" font-weight="800" text-anchor="middle" stroke="#000" stroke-width="0.6">${rumbLabel(RUMBS[k])}</text>`;
-      s += `<text x="${x}" y="${H * 0.3 + 20}" fill="#fff" font-size="13" text-anchor="middle" stroke="#000" stroke-width="0.4">${a}°</text>`;
+      s += `<text x="${x}" y="${H * 0.3 + 20}" fill="#fff" font-size="13" text-anchor="middle" stroke="#000" stroke-width="0.4">${a}В°</text>`;
     }
     svg.innerHTML = s;
   }
@@ -424,7 +425,7 @@
       s += `<circle cx="${cx}" cy="${cy}" r="${R}" fill="none" stroke="#fff" stroke-opacity=".8" stroke-width="2"/><circle cx="${cx}" cy="${cy}" r="${R * 0.28}" fill="none" stroke="#fff" stroke-opacity=".8" stroke-width="2"/>`;
       s += `<line x1="${cx - R * 1.15}" y1="${cy}" x2="${cx - R * 0.35}" y2="${cy}" stroke="#fff" stroke-opacity=".6"/><line x1="${cx + R * 0.35}" y1="${cy}" x2="${cx + R * 1.15}" y2="${cy}" stroke="#fff" stroke-opacity=".6"/>`;
       s += `<circle cx="${cx + bx}" cy="${cy + by}" r="${R * 0.22}" fill="${col}" fill-opacity=".75" stroke="#000" stroke-opacity=".5"/>`;
-      badge.textContent = `${t('view_down')} · ${t('lvl_dev')} ${Math.round(tl.nadir)}°`;
+      badge.textContent = `${t('view_down')} В· ${t('lvl_dev')} ${Math.round(tl.nadir)}В°`;
     } else {
       const ang = Math.atan2(tilt.ux, tilt.uy) / D2R;
       const dy = Math.max(-H / 2, Math.min(H / 2, tl.pitch * (H / 65)));
@@ -433,7 +434,7 @@
       s += `<line x1="${cx - 70}" y1="${cy}" x2="${cx - 30}" y2="${cy}" stroke="#fff" stroke-width="3"/><line x1="${cx + 30}" y1="${cy}" x2="${cx + 70}" y2="${cy}" stroke="#fff" stroke-width="3"/>`;
       s += `<g transform="translate(${cx} ${cy + dy}) rotate(${ang})"><line x1="${-W}" y1="0" x2="${W}" y2="0" stroke="${col}" stroke-width="2.5" stroke-dasharray="${ok ? '0' : '14 8'}"/></g>`;
       const sp = (x) => (x > 0 ? '+' : '') + Math.round(x);
-      badge.textContent = `${viewLabel(v)} · ${t('lvl_pitch')} ${sp(tl.pitch)}° · ${t('lvl_roll')} ${Math.abs(Math.round(tl.roll))}°`;
+      badge.textContent = `${viewLabel(v)} В· ${t('lvl_pitch')} ${sp(tl.pitch)}В° В· ${t('lvl_roll')} ${Math.abs(Math.round(tl.roll))}В°`;
     }
     badge.className = 'viewbadge' + (ok ? ' ok' : '');
     svg.innerHTML = s;
@@ -465,10 +466,10 @@
   let tdtKey = lsGet('tdtkey') || '';
   const tdtUrl = (layer) => TDT_URL(layer).replace('{tk}', tdtKey);
   const osmSrc = new ol.source.OSM({ url: OSM_URL, crossOrigin: 'anonymous' });
-  const satSrc = new ol.source.XYZ({ url: SAT_URL, attributions: 'Imagery © Esri, Maxar, Earthstar Geographics', maxZoom: 19, crossOrigin: 'anonymous' });
+  const satSrc = new ol.source.XYZ({ url: SAT_URL, attributions: 'Imagery В© Esri, Maxar, Earthstar Geographics', maxZoom: 19, crossOrigin: 'anonymous' });
   const osmLayer = new ol.layer.Tile({ source: osmSrc });
   const satLayer = new ol.layer.Tile({ visible: false, source: satSrc });
-  const tdtSrc = (layer) => new ol.source.XYZ({ url: tdtUrl(layer), attributions: '© 天地图 GS(2024)1140号', maxZoom: 18 });
+  const tdtSrc = (layer) => new ol.source.XYZ({ url: tdtUrl(layer), attributions: 'В© е¤©ењ°е›ѕ GS(2024)1140еЏ·', maxZoom: 18 });
   const tdtVecLayer = new ol.layer.Tile({ visible: false, source: tdtSrc('vec_w') });
   const tdtCvaLayer = new ol.layer.Tile({ visible: false, source: tdtSrc('cva_w') });
   const tdtImgLayer = new ol.layer.Tile({ visible: false, source: tdtSrc('img_w') });
@@ -476,28 +477,28 @@
   const PC_WC2021 = '940d56fc80d1d9dc292442a5ab8bcfee';
   const LC_DEFS = {
     wc: { name: 'ESA WorldCover 2021, 10 m', minZoom: 8, years: null,
-      attr: '© ESA WorldCover 2021 (Copernicus Sentinel data) · Microsoft Planetary Computer',
+      attr: 'В© ESA WorldCover 2021 (Copernicus Sentinel data) В· Microsoft Planetary Computer',
       url: (z, x, y) => `https://planetarycomputer.microsoft.com/api/data/v1/mosaic/${PC_WC2021}/tiles/WebMercatorQuad/${z}/${x}/${y}@1x.png?collection=esa-worldcover&assets=map&colormap_name=esa-worldcover`,
-      legend: [[10, '#006400', 'Древесный покров', '林地'], [20, '#ffbb22', 'Кустарники', '灌丛'], [30, '#ffff4c', 'Травянистая растительность', '草地'],
-        [40, '#f096ff', 'Пашни', '耕地'], [50, '#fa0000', 'Застройка', '建设用地'], [60, '#b4b4b4', 'Голые / редкая растительность', '裸地/稀疏植被'],
-        [70, '#f0f0f0', 'Снег и лёд', '冰雪'], [80, '#0064c8', 'Постоянные водоёмы', '永久水体'], [90, '#0096a0', 'Травяные водно-болотные', '草本湿地'],
-        [95, '#00cf75', 'Мангры', '红树林'], [100, '#fae6a0', 'Мхи и лишайники', '苔藓与地衣']] },
+      legend: [[10, '#006400', 'Р”СЂРµРІРµСЃРЅС‹Р№ РїРѕРєСЂРѕРІ', 'жћ—ењ°'], [20, '#ffbb22', 'РљСѓСЃС‚Р°СЂРЅРёРєРё', 'зЃЊдё›'], [30, '#ffff4c', 'РўСЂР°РІСЏРЅРёСЃС‚Р°СЏ СЂР°СЃС‚РёС‚РµР»СЊРЅРѕСЃС‚СЊ', 'иЌ‰ењ°'],
+        [40, '#f096ff', 'РџР°С€РЅРё', 'иЂ•ењ°'], [50, '#fa0000', 'Р—Р°СЃС‚СЂРѕР№РєР°', 'е»єи®ѕз”Ёењ°'], [60, '#b4b4b4', 'Р“РѕР»С‹Рµ / СЂРµРґРєР°СЏ СЂР°СЃС‚РёС‚РµР»СЊРЅРѕСЃС‚СЊ', 'иЈёењ°/зЁЂз–Џж¤Ќиў«'],
+        [70, '#f0f0f0', 'РЎРЅРµРі Рё Р»С‘Рґ', 'е†°й›Є'], [80, '#0064c8', 'РџРѕСЃС‚РѕСЏРЅРЅС‹Рµ РІРѕРґРѕС‘РјС‹', 'ж°ёд№…ж°ґдЅ“'], [90, '#0096a0', 'РўСЂР°РІСЏРЅС‹Рµ РІРѕРґРЅРѕ-Р±РѕР»РѕС‚РЅС‹Рµ', 'иЌ‰жњ¬ж№їењ°'],
+        [95, '#00cf75', 'РњР°РЅРіСЂС‹', 'зєўж ‘жћ—'], [100, '#fae6a0', 'РњС…Рё Рё Р»РёС€Р°Р№РЅРёРєРё', 'и‹”и—“дёЋењ°иЎЈ']] },
     esri: { name: 'Esri Sentinel-2 Land Cover, 10 m', minZoom: 0, years: [2017, 2025], defYear: 2025,
-      attr: '© Esri, Impact Observatory, Microsoft (Sentinel-2 10 m Land Cover)',
+      attr: 'В© Esri, Impact Observatory, Microsoft (Sentinel-2 10 m Land Cover)',
       url: null,
-      legend: [[1, '#1a5bab', 'Вода', '水体'], [2, '#358221', 'Деревья', '树木'], [4, '#87d19e', 'Затопляемая растительность', '淹没植被'],
-        [5, '#ffdb5c', 'Пашни', '耕地'], [7, '#ed022a', 'Застройка', '建设用地'], [8, '#ede9e4', 'Голые земли', '裸地'],
-        [9, '#f2faff', 'Снег и лёд', '冰雪'], [10, '#c8c8c8', 'Облака', '云'], [11, '#efcfa8', 'Луга и пастбища', '草地/牧场']] },
+      legend: [[1, '#1a5bab', 'Р’РѕРґР°', 'ж°ґдЅ“'], [2, '#358221', 'Р”РµСЂРµРІСЊСЏ', 'ж ‘жњЁ'], [4, '#87d19e', 'Р—Р°С‚РѕРїР»СЏРµРјР°СЏ СЂР°СЃС‚РёС‚РµР»СЊРЅРѕСЃС‚СЊ', 'ж·№жІЎж¤Ќиў«'],
+        [5, '#ffdb5c', 'РџР°С€РЅРё', 'иЂ•ењ°'], [7, '#ed022a', 'Р—Р°СЃС‚СЂРѕР№РєР°', 'е»єи®ѕз”Ёењ°'], [8, '#ede9e4', 'Р“РѕР»С‹Рµ Р·РµРјР»Рё', 'иЈёењ°'],
+        [9, '#f2faff', 'РЎРЅРµРі Рё Р»С‘Рґ', 'е†°й›Є'], [10, '#c8c8c8', 'РћР±Р»Р°РєР°', 'дє‘'], [11, '#efcfa8', 'Р›СѓРіР° Рё РїР°СЃС‚Р±РёС‰Р°', 'иЌ‰ењ°/з‰§ењє']] },
     modis: { name: 'MODIS MCD12Q1 IGBP, 500 m', minZoom: 0, maxNative: 8, years: [2001, 2024], defYear: 2024,
       attr: 'NASA GIBS / MODIS MCD12Q1',
       url: (z, x, y, yr) => `https://gibs.earthdata.nasa.gov/wmts/epsg3857/best/MODIS_Combined_L3_IGBP_Land_Cover_Type_Annual/default/${yr}-01-01/GoogleMapsCompatible_Level8/${z}/${y}/${x}.png`,
-      legend: [[1, '#218a21', 'Вечнозелёные хвойные леса', '常绿针叶林'], [2, '#31cc31', 'Вечнозелёные широколиственные леса', '常绿阔叶林'],
-        [3, '#98cc31', 'Листопадные хвойные леса', '落叶针叶林'], [4, '#96fa96', 'Листопадные широколиственные леса', '落叶阔叶林'],
-        [5, '#8dba8d', 'Смешанные леса', '混交林'], [6, '#ba8d8d', 'Сомкнутые кустарники', '郁闭灌丛'], [7, '#f5deb3', 'Разреженные кустарники', '稀疏灌丛'],
-        [8, '#daeb9d', 'Лесистые саванны', '木本稀树草原'], [9, '#ffd500', 'Саванны', '稀树草原'], [10, '#f0b967', 'Травяные сообщества', '草地'],
-        [11, '#4783b5', 'Постоянные водно-болотные угодья', '永久湿地'], [12, '#faef73', 'Пашни', '耕地'], [13, '#ff0000', 'Застройка', '城市和建设用地'],
-        [14, '#999356', 'Мозаика пашен и естественной растительности', '耕地/自然植被镶嵌'], [15, '#ffffff', 'Постоянные снег и лёд', '永久冰雪'],
-        [16, '#bfbfbd', 'Бесплодные земли', '裸地'], [17, '#86cae3', 'Водоёмы', '水体']] }
+      legend: [[1, '#218a21', 'Р’РµС‡РЅРѕР·РµР»С‘РЅС‹Рµ С…РІРѕР№РЅС‹Рµ Р»РµСЃР°', 'еёёз»їй’€еЏ¶жћ—'], [2, '#31cc31', 'Р’РµС‡РЅРѕР·РµР»С‘РЅС‹Рµ С€РёСЂРѕРєРѕР»РёСЃС‚РІРµРЅРЅС‹Рµ Р»РµСЃР°', 'еёёз»їй”еЏ¶жћ—'],
+        [3, '#98cc31', 'Р›РёСЃС‚РѕРїР°РґРЅС‹Рµ С…РІРѕР№РЅС‹Рµ Р»РµСЃР°', 'иђЅеЏ¶й’€еЏ¶жћ—'], [4, '#96fa96', 'Р›РёСЃС‚РѕРїР°РґРЅС‹Рµ С€РёСЂРѕРєРѕР»РёСЃС‚РІРµРЅРЅС‹Рµ Р»РµСЃР°', 'иђЅеЏ¶й”еЏ¶жћ—'],
+        [5, '#8dba8d', 'РЎРјРµС€Р°РЅРЅС‹Рµ Р»РµСЃР°', 'ж··дє¤жћ—'], [6, '#ba8d8d', 'РЎРѕРјРєРЅСѓС‚С‹Рµ РєСѓСЃС‚Р°СЂРЅРёРєРё', 'йѓЃй—­зЃЊдё›'], [7, '#f5deb3', 'Р Р°Р·СЂРµР¶РµРЅРЅС‹Рµ РєСѓСЃС‚Р°СЂРЅРёРєРё', 'зЁЂз–ЏзЃЊдё›'],
+        [8, '#daeb9d', 'Р›РµСЃРёСЃС‚С‹Рµ СЃР°РІР°РЅРЅС‹', 'жњЁжњ¬зЁЂж ‘иЌ‰еЋџ'], [9, '#ffd500', 'РЎР°РІР°РЅРЅС‹', 'зЁЂж ‘иЌ‰еЋџ'], [10, '#f0b967', 'РўСЂР°РІСЏРЅС‹Рµ СЃРѕРѕР±С‰РµСЃС‚РІР°', 'иЌ‰ењ°'],
+        [11, '#4783b5', 'РџРѕСЃС‚РѕСЏРЅРЅС‹Рµ РІРѕРґРЅРѕ-Р±РѕР»РѕС‚РЅС‹Рµ СѓРіРѕРґСЊСЏ', 'ж°ёд№…ж№їењ°'], [12, '#faef73', 'РџР°С€РЅРё', 'иЂ•ењ°'], [13, '#ff0000', 'Р—Р°СЃС‚СЂРѕР№РєР°', 'еџЋеё‚е’Ње»єи®ѕз”Ёењ°'],
+        [14, '#999356', 'РњРѕР·Р°РёРєР° РїР°С€РµРЅ Рё РµСЃС‚РµСЃС‚РІРµРЅРЅРѕР№ СЂР°СЃС‚РёС‚РµР»СЊРЅРѕСЃС‚Рё', 'иЂ•ењ°/и‡Єз„¶ж¤Ќиў«й•¶еµЊ'], [15, '#ffffff', 'РџРѕСЃС‚РѕСЏРЅРЅС‹Рµ СЃРЅРµРі Рё Р»С‘Рґ', 'ж°ёд№…е†°й›Є'],
+        [16, '#bfbfbd', 'Р‘РµСЃРїР»РѕРґРЅС‹Рµ Р·РµРјР»Рё', 'иЈёењ°'], [17, '#86cae3', 'Р’РѕРґРѕС‘РјС‹', 'ж°ґдЅ“']] }
   };
   const esriGrid = ol.tilegrid.createXYZ({ maxZoom: 19 });
   function esriUrl(tc, yr) {
@@ -537,7 +538,7 @@
     } else ys.classList.add('hidden');
     $('lcLegend').innerHTML = d.legend.map(([v, c, ru, zh]) => `<div><i style="background:${c}"></i><span>${v} ${lang === 'zh' ? zh : ru}</span></div>`).join('');
     $('lcLegend').classList.toggle('collapsed', lsGet('lc_leg') === '0');
-    $('lcLegendToggle').textContent = lsGet('lc_leg') === '0' ? '▸' : '▾';
+    $('lcLegendToggle').textContent = lsGet('lc_leg') === '0' ? 'в–ё' : 'в–ѕ';
   }
   function applyLc() {
     lcErr = 0; lcOk = 0;
@@ -600,7 +601,7 @@
     if (!hit) { popupEl.classList.add('hidden'); return; }
     const p = hit.get('point');
     const nph = V.photos.filter((x) => x.point_id === p.id).length, ns = (p.signs || []).length;
-    popupEl.innerHTML = `<b>${t('pt_no')}${p.point_no} · ${esc(habitatCode(p))}</b><br>${esc(className(p))}<br>${esc(p.time_local)}${p.description ? '<br><i>' + esc(p.description) + '</i>' : ''}${nph ? `<br>📷 ${nph}` : ''}${ns ? ` · 🐾 ${ns}` : ''}<br><button type="button" class="popbtn">✎ ${esc(t('edit'))}</button>`;
+    popupEl.innerHTML = `<b>${t('pt_no')}${p.point_no} В· ${esc(habitatCode(p))}</b><br>${esc(className(p))}<br>${esc(p.time_local)}${p.description ? '<br><i>' + esc(p.description) + '</i>' : ''}${nph ? `<br>рџ“· ${nph}` : ''}${ns ? ` В· рџђѕ ${ns}` : ''}<br><button type="button" class="popbtn">вњЋ ${esc(t('edit'))}</button>`;
     popupEl.querySelector('.popbtn').addEventListener('click', () => { popupEl.classList.add('hidden'); openEdit(p.id); });
     if (V === T) { $('photoPoint').value = String(p.id); refreshPhotoUi(); }
     popupEl.classList.remove('hidden');
@@ -623,9 +624,9 @@
     const lines = trackSegments(V.track).filter((s) => s.length >= 2).map((s) => s.map((v) => ol.proj.fromLonLat([v.longitude, v.latitude])));
     if (lines.length) trackSource.addFeature(new ol.Feature(new ol.geom.MultiLineString(lines)));
     const nseg = trackSegments(T.track).length;
-    $('trackStats').textContent = `${t('track_lbl')}: ${T.track.length}${nseg > 1 ? ` · ${t('seg_lbl')}: ${nseg}` : ''}`;
+    $('trackStats').textContent = `${t('track_lbl')}: ${T.track.length}${nseg > 1 ? ` В· ${t('seg_lbl')}: ${nseg}` : ''}`;
   }
-  function pointLabel(p) { return `${t('pt_no')}${p.point_no} · ${habitatCode(p)} · ${p.time_local}`; }
+  function pointLabel(p) { return `${t('pt_no')}${p.point_no} В· ${habitatCode(p)} В· ${p.time_local}`; }
   function refreshPhotoUi(selectId) {
     const sel = $('photoPoint');
     const prev = selectId != null ? String(selectId) : sel.value;
@@ -635,14 +636,14 @@
       for (const p of T.points) {
         const o = document.createElement('option'); o.value = String(p.id);
         const n = T.photos.filter((x) => x.point_id === p.id).length;
-        o.textContent = pointLabel(p) + (n ? ` · 📷${n}` : ''); sel.appendChild(o);
+        o.textContent = pointLabel(p) + (n ? ` В· рџ“·${n}` : ''); sel.appendChild(o);
       }
       sel.value = T.points.some((p) => String(p.id) === prev) ? prev : String(T.points[T.points.length - 1].id);
     }
     $('takePhoto').disabled = !T.points.length;
     const pid = Number(sel.value);
     const nPt = T.photos.filter((x) => x.point_id === pid).length;
-    $('photoCount').textContent = `${t('photos_today')}: ${T.photos.length}${T.points.length ? ` · ${t('photos_point')}: ${nPt}` : ''}`;
+    $('photoCount').textContent = `${t('photos_today')}: ${T.photos.length}${T.points.length ? ` В· ${t('photos_point')}: ${nPt}` : ''}`;
   }
   $('photoPoint').addEventListener('change', () => refreshPhotoUi());
 
@@ -660,7 +661,7 @@
     daysCache = await listDays(observer);
     if (!daysCache.includes(T.day)) daysCache.unshift(T.day);
     const sel = $('daySel');
-    sel.innerHTML = daysCache.map((d) => `<option value="${d}">${d === T.day ? t('today') + ' · ' : ''}${d}</option>`).join('');
+    sel.innerHTML = daysCache.map((d) => `<option value="${d}">${d === T.day ? t('today') + ' В· ' : ''}${d}</option>`).join('');
     sel.value = V.day;
   }
   async function loadDayData(dk) {
@@ -691,12 +692,12 @@
     if (!V.points.length) { box.innerHTML = `<p class="tiny">${esc(t('no_points'))}</p>`; return; }
     box.innerHTML = V.points.slice().reverse().map((p) => {
       const nph = V.photos.filter((x) => x.point_id === p.id).length, ss = signsShort(p);
-      return `<button type="button" class="ptrow" data-id="${p.id}"><span class="no">${p.point_no}</span><span class="tx"><b>${esc(habitatCode(p) || '—')}</b> ${esc(className(p))}<small>${esc(p.time_local)}${nph ? ` · 📷${nph}` : ''}${ss ? ` · 🐾 ${esc(ss)}` : ''}${p.description ? ` · ${esc(p.description)}` : ''}${p.coords_edited ? ` · <em>${esc(t('moved'))}</em>` : ''}${p.edited_utc ? ` · ${esc(t('edited'))}` : ''}</small></span><span class="go">✎</span></button>`;
+      return `<button type="button" class="ptrow" data-id="${p.id}"><span class="no">${p.point_no}</span><span class="tx"><b>${esc(habitatCode(p) || 'вЂ”')}</b> ${esc(className(p))}<small>${esc(p.time_local)}${nph ? ` В· рџ“·${nph}` : ''}${ss ? ` В· рџђѕ ${esc(ss)}` : ''}${p.description ? ` В· ${esc(p.description)}` : ''}${p.coords_edited ? ` В· <em>${esc(t('moved'))}</em>` : ''}${p.edited_utc ? ` В· ${esc(t('edited'))}` : ''}</small></span><span class="go">вњЋ</span></button>`;
     }).join('');
     box.querySelectorAll('.ptrow').forEach((b) => b.addEventListener('click', () => openEdit(Number(b.dataset.id))));
   }
 
-  // ---------- offline tile prefetch (zoom 10–15, view + 2.5 km around centre), throttled, run when idle ----------
+  // ---------- offline tile prefetch (zoom 10вЂ“15, view + 2.5 km around centre), throttled, run when idle ----------
   const tileGrid = ol.tilegrid.createXYZ({ maxZoom: 19 });
   let prefetchRun = 0, prefetchAt = 0, prefetchCenter = null;
   const tileKnown = new Set();
@@ -749,7 +750,7 @@
   function countLabel(s) {
     if (s.count_min == null && s.count_max == null) return '';
     if (s.count_max == null || s.count_min === s.count_max) return String(s.count_min);
-    return `${s.count_min}–${s.count_max}`;
+    return `${s.count_min}вЂ“${s.count_max}`;
   }
   function signText(s, ru) {
     const a = animalById.get(s.animal_id), act = actById.get(s.activity_id), age = ageById.get(s.age_id);
@@ -757,7 +758,7 @@
     const an = act ? (ru || lang !== 'zh' ? act.ru : (act.zh || act.ru)) : (s.activity_id || '');
     const ag = age ? (ru || lang !== 'zh' ? (age.s_ru || age.ru) : (age.s_zh || age.zh || age.ru)) : '';
     const c = countLabel(s);
-    return `${nm}: ${an.toLowerCase()}${c ? ' ×' + c : ''}${ag ? ', ' + ag : ''}`;
+    return `${nm}: ${an.toLowerCase()}${c ? ' Г—' + c : ''}${ag ? ', ' + ag : ''}`;
   }
   const signsSummary = (p, ru) => (p.signs || []).map((s) => signText(s, ru)).join('; ');
   function buildCsv(dd) {
@@ -868,7 +869,7 @@
     if (extra) { el.textContent = extra; return; }
     const n = await outboxCount();
     if (lastError) el.textContent = lastError;
-    else if (n) el.textContent = navigator.onLine ? t('sync_pending', { n }) : `${t('sync_wait_net')} · ${t('sync_pending', { n })}`;
+    else if (n) el.textContent = navigator.onLine ? t('sync_pending', { n }) : `${t('sync_wait_net')} В· ${t('sync_pending', { n })}`;
     else if (lastSync) el.textContent = t('sync_ok', { t: hm(lastSync) });
     else el.textContent = t('sync_idle');
   }
@@ -967,7 +968,7 @@
     if (tdtKey) q.push('tk=' + encodeURIComponent(tdtKey));
     const url = `${location.origin}${location.pathname}${q.length ? '?' + q.join('&') : ''}`;
     qrUrl = url;
-    $('qrLink').textContent = ytoken ? url.replace(/yt=.{6}[^&]*/, (m) => m.slice(0, 9) + '…') : url;
+    $('qrLink').textContent = ytoken ? url.replace(/yt=.{6}[^&]*/, (m) => m.slice(0, 9) + 'вЂ¦') : url;
     $('syncDetails').open = !ytoken;
     $('qrModal').classList.remove('hidden');
     try {
@@ -1000,7 +1001,7 @@
     if (Date.now() - regionCheckAt > 60000) { regionCheckAt = Date.now(); try { suggestRegion(pos); } catch (_) {} }
     const { latitude, longitude, accuracy } = pos.coords;
     $('lat').textContent = latitude.toFixed(6); $('lon').textContent = longitude.toFixed(6);
-    const accTxt = accuracy != null ? `±${Math.round(accuracy)} m` : '';
+    const accTxt = accuracy != null ? `В±${Math.round(accuracy)} m` : '';
     $('gpsState').textContent = `GPS: ${accTxt}`;
     $('gpsState').style.color = accuracy <= 10 ? '#8be28f' : accuracy <= 30 ? '#ffd54f' : '#ff8a80';
     if (!statusHold || Date.now() > statusHold) setStatus(`${t('pos_acquired')} ${accTxt}`);
@@ -1163,8 +1164,8 @@
     for (const o of opts) {
       if (!o.other) {
         const cat = catById.get(o.cls.cat);
-        if (cat !== lastCat) { lastCat = cat; lastCls = null; const h = document.createElement('div'); h.className = 'hab-cat'; h.textContent = cat ? `${cat.id}. ${L(cat)}` : '—'; box.appendChild(h); }
-        if (o.cls !== lastCls) { lastCls = o.cls; if (perCls.get(o.cls.id) === 1 && o.type == null && !(o.rec && (o.rec.ru || o.rec.zh))) { /* единственный пункт без своего названия — заголовок дублировал бы его */ } else { const h = document.createElement('div'); h.className = 'hab-cls'; h.textContent = `${o.cls.id} ${L(o.cls)}`; box.appendChild(h); } }
+        if (cat !== lastCat) { lastCat = cat; lastCls = null; const h = document.createElement('div'); h.className = 'hab-cat'; h.textContent = cat ? `${cat.id}. ${L(cat)}` : 'вЂ”'; box.appendChild(h); }
+        if (o.cls !== lastCls) { lastCls = o.cls; if (perCls.get(o.cls.id) === 1 && o.type == null && !(o.rec && (o.rec.ru || o.rec.zh))) { /* РµРґРёРЅСЃС‚РІРµРЅРЅС‹Р№ РїСѓРЅРєС‚ Р±РµР· СЃРІРѕРµРіРѕ РЅР°Р·РІР°РЅРёСЏ вЂ” Р·Р°РіРѕР»РѕРІРѕРє РґСѓР±Р»РёСЂРѕРІР°Р» Р±С‹ РµРіРѕ */ } else { const h = document.createElement('div'); h.className = 'hab-cls'; h.textContent = `${o.cls.id} ${L(o.cls)}`; box.appendChild(h); } }
       }
       const b = document.createElement('button'); b.type = 'button'; b.className = 'hab-item' + (o.other ? ' other' : '') + (value === o.value ? ' sel' : '');
       b.textContent = habLabel(o);
@@ -1195,7 +1196,7 @@
       const meta = [];
       if (o.rec.area_ha != null) meta.push(`${t('area')}: ${Math.round(o.rec.area_ha).toLocaleString('ru-RU')} ${t('ha')}`);
       if (o.rec.share_pct != null) meta.push(`${o.rec.share_pct.toLocaleString('ru-RU')} %`);
-      if (meta.length) parts.push(meta.join(' · '));
+      if (meta.length) parts.push(meta.join(' В· '));
       if (o.rec.community) parts.push(o.rec.community);
       if (o.rec.source) parts.push(`${t('source')}: ${o.rec.source}`);
     }
@@ -1230,7 +1231,7 @@
       markDirty('data', T.day);
       vibrate(60);
       $('note').value = ''; draftSigns = []; renderDraftSigns();
-      setStatus(t('saved_point', { id: p.point_no, code: habitatCode(p), t: p.time_local, acc: Math.round(p.accuracy_m || 0) }) + (p.signs.length ? ` · 🐾 ${p.signs.length}` : ''));
+      setStatus(t('saved_point', { id: p.point_no, code: habitatCode(p), t: p.time_local, acc: Math.round(p.accuracy_m || 0) }) + (p.signs.length ? ` В· рџђѕ ${p.signs.length}` : ''));
       statusHold = Date.now() + 6000;
     } finally { $('record').disabled = false; }
   });
@@ -1250,10 +1251,10 @@
   $('trackToggle').addEventListener('click', () => setTracking(!tracking));
 
   // ---------- animal signs: list block + bottom sheet ----------
-  const CARD_LINKS = () => `<div class="cardlinks">📏 ${esc(t('card_lbl'))}: <a href="card/footprint-cards-A4.png" download="footprint-cards-A4.png">${esc(t('card_a4'))}</a> · <a href="card/footprint-card-5cm.png" download="footprint-card-5cm.png">${esc(t('card_one'))}</a></div>`;
+  const CARD_LINKS = () => `<div class="cardlinks">рџ“Џ ${esc(t('card_lbl'))}: <a href="card/footprint-cards-A4.png" download="footprint-cards-A4.png">${esc(t('card_a4'))}</a> В· <a href="card/footprint-card-5cm.png" download="footprint-card-5cm.png">${esc(t('card_one'))}</a></div>`;
   function renderSignList(box, arr, onChange) {
-    box.innerHTML = (arr.length ? arr.map((s, i) => `<div class="sgrow"><span>${esc(signText(s))}${s.note ? `<small>${esc(s.note)}</small>` : ''}</span><button type="button" data-e="${i}" aria-label="edit">✎</button><button type="button" data-d="${i}" aria-label="delete">✕</button></div>`).join('') : `<p class="tiny">${esc(t('signs_none'))}</p>`)
-      + `<button type="button" class="btn addsign">＋ ${esc(t('sign_add'))}</button>` + CARD_LINKS();
+    box.innerHTML = (arr.length ? arr.map((s, i) => `<div class="sgrow"><span>${esc(signText(s))}${s.note ? `<small>${esc(s.note)}</small>` : ''}</span><button type="button" data-e="${i}" aria-label="edit">вњЋ</button><button type="button" data-d="${i}" aria-label="delete">вњ•</button></div>`).join('') : `<p class="tiny">${esc(t('signs_none'))}</p>`)
+      + `<button type="button" class="btn addsign">пј‹ ${esc(t('sign_add'))}</button>` + CARD_LINKS();
     box.querySelectorAll('[data-e]').forEach((b) => b.addEventListener('click', () => openSignSheet(arr, Number(b.dataset.e), onChange)));
     box.querySelectorAll('[data-d]').forEach((b) => b.addEventListener('click', () => { if (!confirm(t('sign_del_q', { s: signText(arr[Number(b.dataset.d)]) }))) return; arr.splice(Number(b.dataset.d), 1); onChange(); }));
     box.querySelector('.addsign').addEventListener('click', () => openSignSheet(arr, null, onChange));
@@ -1299,7 +1300,7 @@
   function renderSheet() {
     const groups = [];
     DB.animals.forEach((a) => { const g = lang === 'zh' ? (a.g_zh || a.g_ru) : a.g_ru; if (!groups.includes(g)) groups.push(g); });
-    $('sgTabs').innerHTML = [`<button type="button" class="chip${sg.tab === 'fav' && !sg.q ? ' sel' : ''}" data-t="fav">★ ${esc(t('sign_fav'))}</button>`]
+    $('sgTabs').innerHTML = [`<button type="button" class="chip${sg.tab === 'fav' && !sg.q ? ' sel' : ''}" data-t="fav">в… ${esc(t('sign_fav'))}</button>`]
       .concat(groups.map((g) => `<button type="button" class="chip${sg.tab === g && !sg.q ? ' sel' : ''}" data-t="${esc(g)}">${esc(g)}</button>`)).join('');
     let list;
     const q = sg.q.trim().toLowerCase();
@@ -1311,7 +1312,7 @@
     $('sgAnimals').innerHTML = list.length ? list.map(animalBtn).join('') : `<p class="tiny">${esc(t('sign_nothing'))}</p>`;
     $('sgActs').innerHTML = DB.sign_activities.slice().sort((a, b) => (a.order || 0) - (b.order || 0)).map((a) => `<button type="button" class="chip${sg.act === a.id ? ' sel' : ''}" data-act="${esc(a.id)}">${esc(L(a))}</button>`).join('');
     const isRange = sg.cmin != null && sg.cmax != null && sg.cmin !== sg.cmax;
-    $('sgCount').value = sg.cmin == null ? '' : (isRange ? `${sg.cmin}–${sg.cmax}` : String(sg.cmin));
+    $('sgCount').value = sg.cmin == null ? '' : (isRange ? `${sg.cmin}вЂ“${sg.cmax}` : String(sg.cmin));
     $('sgRanges').innerHTML = DB.sign_count_ranges.slice().sort((a, b) => (a.order || 0) - (b.order || 0)).map((r) => `<button type="button" class="chip${isRange && sg.cmin === r.min && sg.cmax === r.max ? ' sel' : ''}" data-r="${r.min}-${r.max}">${esc(r.label)}</button>`).join('');
     $('sgAge').innerHTML = DB.sign_age.map((a) => `<button type="button" class="${sg.age === a.id ? 'sel' : ''}" data-age="${esc(a.id)}">${esc(lang === 'zh' ? (a.s_zh || a.zh) : (a.s_ru || a.ru))}</button>`).join('');
     const ready = !!(sg.animal && sg.act && sg.age);
@@ -1328,7 +1329,7 @@
   $('sgMinus').addEventListener('click', () => stepCount(-1));
   $('sgPlus').addEventListener('click', () => stepCount(+1));
   $('sgCount').addEventListener('change', () => {
-    const m = $('sgCount').value.trim().match(/^(\d+)\s*(?:[-–—]\s*(\d+))?$/);
+    const m = $('sgCount').value.trim().match(/^(\d+)\s*(?:[-вЂ“вЂ”]\s*(\d+))?$/);
     if (!m) { sg.cmin = null; sg.cmax = null; } else { const a = Number(m[1]), b = m[2] ? Number(m[2]) : a; sg.cmin = Math.min(a, b); sg.cmax = Math.max(a, b); }
     renderSheet();
   });
@@ -1362,7 +1363,7 @@
   function photoUrl(ph) { if (!urlCache.has(ph.id)) urlCache.set(ph.id, URL.createObjectURL(ph.blob)); return urlCache.get(ph.id); }
   function renderEdit() {
     const { p, d, dd } = ed;
-    $('edTitle').textContent = `${t('pt_no')}${p.point_no} · ${p.date_local} ${p.time_local.slice(0, 5)}`;
+    $('edTitle').textContent = `${t('pt_no')}${p.point_no} В· ${p.date_local} ${p.time_local.slice(0, 5)}`;
     $('edBadge').textContent = p.imported ? 'Habitat 32' : '';
     fillRegionSelect($('edRegion'), d.region);
     if (d.hab && d.region && !habitatByValue(d.region, d.hab) && d.region === p.region_id) $('edHab').textContent = `${habitatCode(p)} ${className(p)}`;
@@ -1371,11 +1372,11 @@
     $('edCoords').textContent = `${d.lat.toFixed(6)}, ${d.lon.toFixed(6)}`;
     const ol0 = p.coords_edited ? [p.orig_latitude, p.orig_longitude] : [p.latitude, p.longitude];
     const dist = haversine(ol0[0], ol0[1], d.lat, d.lon);
-    $('edMoved').textContent = (p.coords_edited || d.moved) && dist >= 0.5 ? t('moved_by', { m: Math.round(dist), r: rumbLabel(rumbOf(bearing(ol0[0], ol0[1], d.lat, d.lon))) }) : (p.accuracy_m != null ? `GPS ±${Math.round(p.accuracy_m)} m` : '');
+    $('edMoved').textContent = (p.coords_edited || d.moved) && dist >= 0.5 ? t('moved_by', { m: Math.round(dist), r: rumbLabel(rumbOf(bearing(ol0[0], ol0[1], d.lat, d.lon))) }) : (p.accuracy_m != null ? `GPS В±${Math.round(p.accuracy_m)} m` : '');
     const phs = dd.photos.filter((x) => x.point_id === p.id);
     const left = phs.filter((x) => !ed.del.has(x.id)).length;
     $('edPhN').textContent = ed.del.size ? `${left} / ${phs.length}` : String(phs.length);
-    $('edPhotos').innerHTML = phs.length ? phs.map((ph) => `<div class="thumb${ed.del.has(ph.id) ? ' del' : ''}" data-ph="${ph.id}"><img loading="lazy" src="${photoUrl(ph)}" alt=""><span>${ph.seq}${ph.view === 'down' ? ' 🐾' : ''}${ph.track_length_cm ? ' 📏' : ''}</span><button type="button" data-x="${ph.id}">${ed.del.has(ph.id) ? '↶' : '✕'}</button></div>`).join('') : `<p class="tiny">${esc(t('no_photos_pt'))}</p>`;
+    $('edPhotos').innerHTML = phs.length ? phs.map((ph) => `<div class="thumb${ed.del.has(ph.id) ? ' del' : ''}" data-ph="${ph.id}"><img loading="lazy" src="${photoUrl(ph)}" alt=""><span>${ph.seq}${ph.view === 'down' ? ' рџђѕ' : ''}${ph.track_length_cm ? ' рџ“Џ' : ''}</span><button type="button" data-x="${ph.id}">${ed.del.has(ph.id) ? 'в†¶' : 'вњ•'}</button></div>`).join('') : `<p class="tiny">${esc(t('no_photos_pt'))}</p>`;
     $('edPhDelLast').disabled = !left; $('edPhDelAll').disabled = !left;
     $('edPhAdd').disabled = false;
     $('edSignsN').textContent = ed.signs.length;
@@ -1448,7 +1449,7 @@
     const ph = ed && ed.dd.photos.find((x) => x.id === id); if (!ph) return;
     phShown = ph;
     $('phImg').src = photoUrl(ph);
-    $('phCap').textContent = `${ph.filename}${ph.view ? ' · ' + viewLabel(ph.view) : ''}${ph.track_length_cm ? ` · ${fmt1(ph.track_length_cm)} × ${fmt1(ph.track_width_cm)} ${t('cm')}` : ''}`;
+    $('phCap').textContent = `${ph.filename}${ph.view ? ' В· ' + viewLabel(ph.view) : ''}${ph.track_length_cm ? ` В· ${fmt1(ph.track_length_cm)} Г— ${fmt1(ph.track_width_cm)} ${t('cm')}` : ''}`;
     $('phDel').textContent = ed.del.has(id) ? t('ph_restore') : t('ph_delete');
     $('phView').classList.remove('hidden');
   }
@@ -1577,7 +1578,7 @@
   function selectedPoint() { return T.points.find((p) => String(p.id) === $('photoPoint').value) || null; }
   function contrastOn(view) { return cam.contrast === 'on' || (cam.contrast === 'auto' && view === 'down'); }
   function updateCamButtons() {
-    $('camContrast').textContent = `◐ ${t('contrast')}: ${t('ct_' + cam.contrast)}`;
+    $('camContrast').textContent = `в—ђ ${t('contrast')}: ${t('ct_' + cam.contrast)}`;
     $('camContrast').classList.toggle('on', cam.contrast !== 'off');
     $('camMeasure').classList.toggle('on', cam.measureNext);
     const tl = freshTilt();
@@ -1591,7 +1592,7 @@
     loadScript('vendor/piexif.js').catch(() => {});
     if (setting('cam', 'app') === 'sys') { $('photoFile').click(); return; }
     $('camModal').classList.remove('hidden');
-    $('camMeta').textContent = `${pointLabel(p)}${dd !== T ? ' · ' + dd.day : ''}`;
+    $('camMeta').textContent = `${pointLabel(p)}${dd !== T ? ' В· ' + dd.day : ''}`;
     updateCamButtons(); updateCompassUi();
     const hiRes = 'ImageCapture' in window && setting('hires', '1') === '1';
     try {
@@ -1627,7 +1628,7 @@
     catch (_) { return await new Promise((res, rej) => { const im = new Image(); im.onload = () => res(im); im.onerror = rej; im.src = URL.createObjectURL(blob); }); }
   }
   const dimsOf = (img) => [img.videoWidth || img.naturalWidth || img.width, img.videoHeight || img.naturalHeight || img.height];
-  // work canvas (<= MAX_SIDE), optional 90° rotation when the sensor photo is sideways relative to the preview
+  // work canvas (<= MAX_SIDE), optional 90В° rotation when the sensor photo is sideways relative to the preview
   function toWork(img, rotate) {
     let [w, h] = dimsOf(img);
     const s = Math.min(1, MAX_SIDE / Math.max(w, h));
@@ -1717,8 +1718,8 @@
   function renderReviewBar() {
     $('rvContrast').classList.toggle('on', rv.contrast);
     $('rvMeasure').classList.toggle('on', !!rv.m);
-    const tl = rv.meta.pitch_deg != null ? `${t('lvl_pitch')} ${Math.round(rv.meta.pitch_deg)}°` : t('lvl_none');
-    $('rvInfo').textContent = `${t('pt_no')}${cam.point.point_no} · ${tl}`;
+    const tl = rv.meta.pitch_deg != null ? `${t('lvl_pitch')} ${Math.round(rv.meta.pitch_deg)}В°` : t('lvl_none');
+    $('rvInfo').textContent = `${t('pt_no')}${cam.point.point_no} В· ${tl}`;
     $('rvViews').innerHTML = ['h', 'down', 'up', 'obl'].map((v) => `<button type="button" class="chip${rv.view === v ? ' sel' : ''}" data-v="${v}">${esc(viewLabel(v))}</button>`).join('');
     $('rvMsg').textContent = rv.msg || '';
     $('rvMeasureBar').classList.toggle('hidden', !rv.m);
@@ -1765,7 +1766,7 @@
         rv.msg = t('measure_obj');
         $('rvLen').value = rv.m.len;
       }
-      if (rv.meta.nadir_deg != null && rv.meta.nadir_deg > 20) rv.msg += ' · ' + t('measure_tilt', { d: Math.round(rv.meta.nadir_deg) });
+      if (rv.meta.nadir_deg != null && rv.meta.nadir_deg > 20) rv.msg += ' В· ' + t('measure_tilt', { d: Math.round(rv.meta.nadir_deg) });
       renderReviewBar(); drawReview();
     }, 30);
   }
@@ -1882,19 +1883,19 @@
   function levelText(meta) {
     if (meta.pitch_deg == null) return meta.view ? viewLabel(meta.view) : t('lvl_none');
     const sp = (x) => (x > 0 ? '+' : '') + Math.round(x);
-    if (meta.view === 'down') return `${t('lvl_pitch')} ${sp(meta.pitch_deg)}° (${t('lvl_dev')} ${Math.round(meta.nadir_deg)}°) · ${viewLabel('down')}`;
-    return `${t('lvl_pitch')} ${sp(meta.pitch_deg)}° · ${t('lvl_roll')} ${Math.abs(Math.round(meta.roll_deg))}° · ${viewLabel(meta.view)}`;
+    if (meta.view === 'down') return `${t('lvl_pitch')} ${sp(meta.pitch_deg)}В° (${t('lvl_dev')} ${Math.round(meta.nadir_deg)}В°) В· ${viewLabel('down')}`;
+    return `${t('lvl_pitch')} ${sp(meta.pitch_deg)}В° В· ${t('lvl_roll')} ${Math.abs(Math.round(meta.roll_deg))}В° В· ${viewLabel(meta.view)}`;
   }
   function composeFinal(work, meta, opts, info) {
     const w = work.width, h = work.height;
     const fs = Math.max(16, Math.round(w / 58)), lh = Math.round(fs * 1.38), pd = Math.round(fs * 0.6);
     const m = opts.m;
-    const size = m ? ` · ${t('st_track')} ${fmt1(Math.max(m.fr.w, m.fr.h))} × ${fmt1(Math.min(m.fr.w, m.fr.h))} ${t('cm')} (${m.mode === 'card' ? t('st_card') : t('st_obj', { l: fmt1(m.len) })})` : '';
+    const size = m ? ` В· ${t('st_track')} ${fmt1(Math.max(m.fr.w, m.fr.h))} Г— ${fmt1(Math.min(m.fr.w, m.fr.h))} ${t('cm')} (${m.mode === 'card' ? t('st_card') : t('st_obj', { l: fmt1(m.len) })})` : '';
     const lines = [
-      [`${t('pt_word')} ${t('pt_no')}${info.point_no} · ${t('ph_word')} ${t('ph_no')}${info.seq}`, `  ·  ${info.filename}  ·  ${meta.datetime_local}`],
-      [`${meta.latitude != null ? meta.latitude.toFixed(6) + ', ' + meta.longitude.toFixed(6) : 'no GPS'}${meta.accuracy_m != null ? ' ±' + Math.round(meta.accuracy_m) + ' m' : ''}${meta.altitude_m != null ? '  h ' + Math.round(meta.altitude_m) + ' m' : ''}`],
-      [`${meta.heading_deg != null ? 'Az ' + Math.round(meta.heading_deg) + '° ' + meta.rumb_en + ' · ' + meta.rumb_ru + ' · ' + meta.rumb_zh + ' (magn.)' : 'Az: n/a'}  ·  ${info.class_code} ${info.class_name}`],
-      [levelText(meta) + size + (opts.contrast ? ` · ${t('st_contrast')}` : '')]
+      [`${t('pt_word')} ${t('pt_no')}${info.point_no} В· ${t('ph_word')} ${t('ph_no')}${info.seq}`, `  В·  ${info.filename}  В·  ${meta.datetime_local}`],
+      [`${meta.latitude != null ? meta.latitude.toFixed(6) + ', ' + meta.longitude.toFixed(6) : 'no GPS'}${meta.accuracy_m != null ? ' В±' + Math.round(meta.accuracy_m) + ' m' : ''}${meta.altitude_m != null ? '  h ' + Math.round(meta.altitude_m) + ' m' : ''}`],
+      [`${meta.heading_deg != null ? 'Az ' + Math.round(meta.heading_deg) + 'В° ' + meta.rumb_en + ' В· ' + meta.rumb_ru + ' В· ' + meta.rumb_zh + ' (magn.)' : 'Az: n/a'}  В·  ${info.class_code} ${info.class_name}`],
+      [levelText(meta) + size + (opts.contrast ? ` В· ${t('st_contrast')}` : '')]
     ];
     const bh = lines.length * lh + pd * 2;
     const cv = document.createElement('canvas'); cv.width = w; cv.height = h + bh;
@@ -1989,7 +1990,7 @@
     markDirty('data', dd.day);
     drawCamOverlay();
     if (ed && ed.p === p) renderEdit();
-    const msg = t('photo_saved', { f: info.filename }) + (meta.heading_deg != null ? ` (${Math.round(meta.heading_deg)}° ${rumbLabel(rumbOf(meta.heading_deg))})` : '') + (m ? ` · ${fmt1(rec.track_length_cm)} × ${fmt1(rec.track_width_cm)} ${t('cm')}` : '');
+    const msg = t('photo_saved', { f: info.filename }) + (meta.heading_deg != null ? ` (${Math.round(meta.heading_deg)}В° ${rumbLabel(rumbOf(meta.heading_deg))})` : '') + (m ? ` В· ${fmt1(rec.track_length_cm)} Г— ${fmt1(rec.track_width_cm)} ${t('cm')}` : '');
     setStatus(msg); statusHold = Date.now() + 5000;
     if (!$('camModal').classList.contains('hidden')) toast(msg);
   }
