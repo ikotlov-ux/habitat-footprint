@@ -1,6 +1,6 @@
 ﻿/* NB: the origin ikotlov-ux.github.io is shared with Habitat 32 (khingan-field-app): delete only our own hf-shell-* caches. */
 /* Offline app-shell cache + tile cache + Background Sync upload for Habitat/Footprint. Bump CACHE on every release. */
-const CACHE = 'hf-shell-v41';
+const CACHE = 'hf-shell-v43';
 const TILES = 'fp-tiles';
 const SHELL = [
   './', './index.html', './app.js', './i18n.js', './habitats.js', './sync-core.js', './measure.js', './manifest.webmanifest',

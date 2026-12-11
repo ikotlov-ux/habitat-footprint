@@ -7,13 +7,17 @@
   'use strict';
 
   // ---------- constants ----------
-  const APP_VERSION = '41';
+  const APP_VERSION = '43';
   const APP_NAME = 'Habitat/Footprint';
   const LS = 'hf_';                                 // localStorage prefix (old app used fp_)
   const TRACK_MIN_SECONDS = 5;
   const TRACK_MIN_METERS = 5;
   const DB_NAME = 'habitat-footprint';
   const DB_VERSION = 1;
+  const SNOW_AREA_CM2 = 50;
+  const SNOW_HEIGHT_COUNT = 10;
+  const SNOW_MASS_COUNT = 3;
+  const SNOW_PLANS = [{ id: '4-1', heights: 4, masses: 1 }, { id: '8-2', heights: 8, masses: 2 }, { id: '10-3', heights: 10, masses: 3 }];
   const OLD_DB_NAME = 'field-points';               // Habitat 32 (read-only import)
   const YD_ROOT = 'IPEE/Habitat32';         // Yandex Disk folder
   const YD_CLIENT_ID = '1a41c4a990134194996b23e022088a33'; // Yandex OAuth app "Habitat 32"
@@ -100,6 +104,46 @@
   function vibrate(ms) { try { navigator.vibrate && navigator.vibrate(ms); } catch (_) {} }
   const fmt1 = (v) => (Math.round(v * 10) / 10).toLocaleString(lang === 'zh' ? 'zh-CN' : 'ru-RU', { minimumFractionDigits: 1, maximumFractionDigits: 1 });
   const fmt1ru = (v) => (Math.round(v * 10) / 10).toFixed(1).replace('.', ',');
+  const fmtSnow = (v, d) => Number(v).toLocaleString(lang === 'zh' ? 'zh-CN' : 'ru-RU', { minimumFractionDigits: d, maximumFractionDigits: d });
+  function parseSnowValue(raw) {
+    const s = String(raw == null ? '' : raw).trim().replace(',', '.');
+    if (!s) return null;
+    if (!/^\d+(?:\.\d)?$/.test(s)) return NaN;
+    const n = Number(s);
+    return Number.isFinite(n) ? n : NaN;
+  }
+  function sampleStats(values) {
+    const mean = values.reduce((sum, value) => sum + value, 0) / values.length;
+    const variance = values.reduce((sum, value) => sum + (value - mean) ** 2, 0) / values.length;
+    return { mean, sd: Math.sqrt(variance) };
+  }
+  function snowMetrics(snow) {
+    if (!snow || !Array.isArray(snow.heights_cm) || !Array.isArray(snow.masses_g)) return null;
+    const plan = SNOW_PLANS.find((p) => p.id === snow.plan)
+      || SNOW_PLANS.find((p) => p.heights === snow.heights_cm.length && p.masses === snow.masses_g.length);
+    if (!plan || snow.heights_cm.length !== plan.heights || snow.masses_g.length !== plan.masses) return null;
+    const heights = snow.heights_cm.map(parseSnowValue), masses = snow.masses_g.map(parseSnowValue);
+    if (heights.some((v) => v == null || !Number.isFinite(v) || v <= 0)
+      || masses.some((v) => v == null || !Number.isFinite(v) || v < 0)) return null;
+    const h = sampleStats(heights), m = sampleStats(masses);
+    const density = m.mean / (SNOW_AREA_CM2 * h.mean);
+    const densitySd = Math.hypot(m.sd / (SNOW_AREA_CM2 * h.mean), m.mean * h.sd / (SNOW_AREA_CM2 * h.mean ** 2));
+    return {
+      plan, heights, masses, heightMean: h.mean, heightSd: h.sd, massMean: m.mean, massSd: m.sd,
+      densityMean: density, densitySd,
+      sweMean: m.mean * 10 / SNOW_AREA_CM2, sweSd: m.sd * 10 / SNOW_AREA_CM2
+    };
+  }
+  function snowInputResult(heights, masses, planId) {
+    const plan = SNOW_PLANS.find((p) => p.id === planId) || SNOW_PLANS[0];
+    const rawHeights = Array.from({ length: plan.heights }, (_, i) => String(heights[i] == null ? '' : heights[i]));
+    const rawMasses = Array.from({ length: plan.masses }, (_, i) => String(masses[i] == null ? '' : masses[i]));
+    const hasInput = rawHeights.concat(rawMasses).some((v) => v.trim() !== '');
+    if (!hasInput) return { hasInput: false, metrics: null };
+    if (rawHeights.some((v) => !v.trim()) || rawMasses.some((v) => !v.trim())) return { hasInput: true, error: 'incomplete', plan };
+    const metrics = snowMetrics({ plan: plan.id, heights_cm: rawHeights, masses_g: rawMasses });
+    return metrics ? { hasInput: true, metrics } : { hasInput: true, error: 'invalid' };
+  }
   const S = window.H32Sync;
   const scripts = {};
   function loadScript(src) {
@@ -193,6 +237,9 @@
   let wakeLock = null;
   let firstFixCentered = false;
   let draftSigns = [];            // signs of the point being recorded
+  let draftSnowHeights = Array(SNOW_HEIGHT_COUNT).fill('');
+  let draftSnowMasses = Array(SNOW_MASS_COUNT).fill('');
+  let draftSnowPlan = '4-1';
 
   // ---------- habitat + animal reference database (generated habitats.js) ----------
   const DB = { regions: [], categories: [], classes: [], habitats: [], animals: [], sign_activities: [], sign_age: [], sign_count_ranges: [], generated: '' };
@@ -446,10 +493,10 @@
   const posSource = new ol.source.Vector();
   const ptStyles = new Map();
   function pointStyle(f) {
-    const p = f.get('point'), key = `${p.point_no}|${p.coords_edited ? 1 : 0}|${p.signs && p.signs.length ? 1 : 0}`;
+    const p = f.get('point'), key = `${p.point_no}|${p.coords_edited ? 1 : 0}|${p.signs && p.signs.length ? 1 : 0}|${p.snow ? 1 : 0}`;
     if (!ptStyles.has(key)) {
       ptStyles.set(key, new ol.style.Style({
-        image: new ol.style.Circle({ radius: 10, fill: new ol.style.Fill({ color: p.signs && p.signs.length ? '#8d6e63' : '#43a047' }), stroke: new ol.style.Stroke({ color: p.coords_edited ? '#ffd54f' : '#ffffff', width: 2 }) }),
+        image: new ol.style.Circle({ radius: 10, fill: new ol.style.Fill({ color: p.snow ? '#42a5f5' : p.signs && p.signs.length ? '#8d6e63' : '#43a047' }), stroke: new ol.style.Stroke({ color: p.coords_edited ? '#ffd54f' : '#ffffff', width: 2 }) }),
         text: new ol.style.Text({ text: String(p.point_no ?? ''), font: 'bold 10px system-ui,sans-serif', fill: new ol.style.Fill({ color: '#fff' }) })
       }));
     }
@@ -601,7 +648,7 @@
     if (!hit) { popupEl.classList.add('hidden'); return; }
     const p = hit.get('point');
     const nph = V.photos.filter((x) => x.point_id === p.id).length, ns = (p.signs || []).length;
-    popupEl.innerHTML = `<b>${t('pt_no')}${p.point_no} В· ${esc(habitatCode(p))}</b><br>${esc(className(p))}<br>${esc(p.time_local)}${p.description ? '<br><i>' + esc(p.description) + '</i>' : ''}${nph ? `<br>рџ“· ${nph}` : ''}${ns ? ` В· рџђѕ ${ns}` : ''}<br><button type="button" class="popbtn">вњЋ ${esc(t('edit'))}</button>`;
+    popupEl.innerHTML = `<b>${t('pt_no')}${p.point_no} В· ${esc(habitatCode(p))}</b><br>${esc(className(p))}<br>${esc(p.time_local)}${p.description ? '<br><i>' + esc(p.description) + '</i>' : ''}${nph ? `<br>рџ“· ${nph}` : ''}${ns ? ` В· рџђѕ ${ns}` : ''}${p.snow ? ` В· ❄️ ${esc(t('snow_title'))}` : ''}<br><button type="button" class="popbtn">вњЋ ${esc(t('edit'))}</button>`;
     popupEl.querySelector('.popbtn').addEventListener('click', () => { popupEl.classList.add('hidden'); openEdit(p.id); });
     if (V === T) { $('photoPoint').value = String(p.id); refreshPhotoUi(); }
     popupEl.classList.remove('hidden');
@@ -692,7 +739,7 @@
     if (!V.points.length) { box.innerHTML = `<p class="tiny">${esc(t('no_points'))}</p>`; return; }
     box.innerHTML = V.points.slice().reverse().map((p) => {
       const nph = V.photos.filter((x) => x.point_id === p.id).length, ss = signsShort(p);
-      return `<button type="button" class="ptrow" data-id="${p.id}"><span class="no">${p.point_no}</span><span class="tx"><b>${esc(habitatCode(p) || 'вЂ”')}</b> ${esc(className(p))}<small>${esc(p.time_local)}${nph ? ` В· рџ“·${nph}` : ''}${ss ? ` В· рџђѕ ${esc(ss)}` : ''}${p.description ? ` В· ${esc(p.description)}` : ''}${p.coords_edited ? ` В· <em>${esc(t('moved'))}</em>` : ''}${p.edited_utc ? ` В· ${esc(t('edited'))}` : ''}</small></span><span class="go">вњЋ</span></button>`;
+      return `<button type="button" class="ptrow" data-id="${p.id}"><span class="no">${p.point_no}</span><span class="tx"><b>${esc(habitatCode(p) || 'вЂ”')}</b> ${esc(className(p))}<small>${esc(p.time_local)}${nph ? ` В· рџ“·${nph}` : ''}${ss ? ` В· рџђѕ ${esc(ss)}` : ''}${p.snow ? ` В· ❄️ ${esc(t('snow_title'))}` : ''}${p.description ? ` В· ${esc(p.description)}` : ''}${p.coords_edited ? ` В· <em>${esc(t('moved'))}</em>` : ''}${p.edited_utc ? ` В· ${esc(t('edited'))}` : ''}</small></span><span class="go">вњЋ</span></button>`;
     }).join('');
     box.querySelectorAll('.ptrow').forEach((b) => b.addEventListener('click', () => openEdit(Number(b.dataset.id))));
   }
@@ -762,14 +809,19 @@
   }
   const signsSummary = (p, ru) => (p.signs || []).map((s) => signText(s, ru)).join('; ');
   function buildCsv(dd) {
-    const header = ['point_no', 'observer', 'date_local', 'time_local', 'datetime_utc', 'region_id', 'region_ru', 'category_id', 'category_ru', 'class_id', 'class_ru', 'class_zh', 'type_id', 'type_ru', 'type_zh', 'habitat_code', 'description', 'latitude', 'longitude', 'altitude_m', 'accuracy_m', 'coords_edited', 'edited_utc', 'n_photos', 'n_signs', 'signs_summary'];
+    const header = ['point_no', 'observer', 'date_local', 'time_local', 'datetime_utc', 'region_id', 'region_ru', 'category_id', 'category_ru', 'class_id', 'class_ru', 'class_zh', 'type_id', 'type_ru', 'type_zh', 'habitat_code', 'description', 'latitude', 'longitude', 'altitude_m', 'accuracy_m', 'coords_edited', 'edited_utc', 'n_photos', 'n_signs', 'signs_summary', 'has_snow', 'snow_plan', 'snow_height_mean_cm', 'snow_height_sd_cm', 'snow_mass_mean_g', 'snow_mass_sd_g', 'snow_density_mean_g_cm3', 'snow_density_sd_g_cm3', 'snow_swe_mean_mm', 'snow_swe_sd_mm'];
     const lines = [header.join(',')];
     for (const p of dd.points) {
+      const snow = snowMetrics(p.snow);
       lines.push([
         p.point_no, p.observer, p.date_local, p.time_local, p.datetime_utc, p.region_id || '', p.region_ru || '', p.cat_id ?? '', p.cat_ru || '', p.class_id ?? '', p.class_ru || p.class_en || '', p.class_zh || '',
         p.type_id ?? '', p.type_ru || '', p.type_zh || '', habitatCode(p), p.description,
         num(p.latitude, 7), num(p.longitude, 7), num(p.altitude_m, 1), num(p.accuracy_m, 1), p.coords_edited ? 1 : 0, p.edited_utc || '',
-        dd.photos.filter((x) => x.point_id === p.id).length, (p.signs || []).length, signsSummary(p, true)
+        dd.photos.filter((x) => x.point_id === p.id).length, (p.signs || []).length, signsSummary(p, true),
+        snow ? 1 : 0, snow ? snow.plan.id : '', snow ? num(snow.heightMean, 2) : '', snow ? num(snow.heightSd, 2) : '',
+        snow ? num(snow.massMean, 2) : '', snow ? num(snow.massSd, 2) : '',
+        snow ? num(snow.densityMean, 4) : '', snow ? num(snow.densitySd, 4) : '',
+        snow ? num(snow.sweMean, 2) : '', snow ? num(snow.sweSd, 2) : ''
       ].map(csvCell).join(','));
     }
     return '\uFEFF' + lines.join('\r\n') + '\r\n';
@@ -801,6 +853,25 @@
     }
     return '\uFEFF' + lines.join('\r\n') + '\r\n';
   }
+  function buildSnowCsv(dd) {
+    const header = ['point_no', 'observer', 'date_local', 'time_local', 'latitude', 'longitude']
+      .concat(Array.from({ length: SNOW_HEIGHT_COUNT }, (_, i) => `height_${i + 1}_cm`))
+      .concat(Array.from({ length: SNOW_MASS_COUNT }, (_, i) => `mass_${i + 1}_g`))
+      .concat(['height_mean_cm', 'height_sd_cm', 'mass_mean_g', 'mass_sd_g', 'density_mean_g_cm3', 'density_sd_g_cm3', 'swe_mean_mm', 'swe_sd_mm']);
+    const lines = [header.join(',')];
+    for (const p of dd.points) {
+      const snow = snowMetrics(p.snow);
+      if (!snow) continue;
+      lines.push([
+        p.point_no, p.observer, p.date_local, p.time_local, num(p.latitude, 7), num(p.longitude, 7),
+        ...Array.from({ length: SNOW_HEIGHT_COUNT }, (_, i) => snow.heights[i] == null ? '' : num(snow.heights[i], 1)),
+        ...Array.from({ length: SNOW_MASS_COUNT }, (_, i) => snow.masses[i] == null ? '' : num(snow.masses[i], 1)),
+        num(snow.heightMean, 2), num(snow.heightSd, 2), num(snow.massMean, 2), num(snow.massSd, 2),
+        num(snow.densityMean, 4), num(snow.densitySd, 4), num(snow.sweMean, 2), num(snow.sweSd, 2)
+      ].map(csvCell).join(','));
+    }
+    return '\uFEFF' + lines.join('\r\n') + '\r\n';
+  }
   function buildGpx(dd) {
     const name = `${safeName(observer)} ${dd.day}`;
     let s = `<?xml version="1.0" encoding="UTF-8"?>\n<gpx version="1.1" creator="${APP_NAME}" xmlns="http://www.topografix.com/GPX/1/1">\n<metadata><name>${esc(name)}</name><time>${new Date().toISOString()}</time></metadata>\n`;
@@ -808,7 +879,9 @@
       s += `<wpt lat="${p.latitude.toFixed(7)}" lon="${p.longitude.toFixed(7)}">`;
       if (p.altitude_m != null) s += `<ele>${p.altitude_m.toFixed(1)}</ele>`;
       s += `<time>${p.datetime_utc}</time><name>${esc(`${p.point_no} ${habitatCode(p)} ${p.type_ru || p.class_ru || p.class_en || ''}`.trim())}</name>`;
-      const desc = [p.description, signsSummary(p, true)].filter(Boolean).join(' | ');
+      const snow = snowMetrics(p.snow);
+      const snowDesc = snow ? `${t('snow_title')}: h ${num(snow.heightMean, 2)}±${num(snow.heightSd, 2)} cm; ρ ${num(snow.densityMean, 4)}±${num(snow.densitySd, 4)} g/cm³; SWE ${num(snow.sweMean, 2)}±${num(snow.sweSd, 2)} mm` : '';
+      const desc = [p.description, signsSummary(p, true), snowDesc].filter(Boolean).join(' | ');
       if (desc) s += `<desc>${esc(desc)}</desc>`;
       s += `</wpt>\n`;
     }
@@ -832,7 +905,7 @@
   }
   const dayFiles = (dd) => {
     const b = fileBase(dd.day);
-    return [[`${b}.csv`, buildCsv(dd), 'text/csv'], [`${b}.gpx`, buildGpx(dd), 'application/gpx+xml'], [`${b}-photos.csv`, buildPhotosCsv(dd), 'text/csv'], [`${b}-animals.csv`, buildAnimalsCsv(dd), 'text/csv']];
+    return [[`${b}.csv`, buildCsv(dd), 'text/csv'], [`${b}.gpx`, buildGpx(dd), 'application/gpx+xml'], [`${b}-photos.csv`, buildPhotosCsv(dd), 'text/csv'], [`${b}-animals.csv`, buildAnimalsCsv(dd), 'text/csv'], [`${b}-snow.csv`, buildSnowCsv(dd), 'text/csv']];
   };
   // OPFS mirror: debounced (the track grows every few seconds)
   let mirrorT = null;
@@ -1097,7 +1170,8 @@
     applyBasemap(); renderLcLegend(); showLcState();
     if (!lastFix) { $('gpsState').textContent = t('gps_starting'); if (!observer || !$('status').textContent) setStatus(t('wait_gps')); }
     $('trackToggle').textContent = tracking ? t('track_stop') : t('track_start');
-    fillClasses(); showVersion(); renderDraftSigns();
+    fillClasses(); showVersion(); renderDraftSigns(); renderDraftSnow();
+    if (ed) renderEdit();
     if (observer) { $('observerLabel').textContent = `${t('observer_lbl')}: ${observer}`; refreshDays(); redrawPoints(); redrawTrack(); refreshPhotoUi(); showSync(); }
     else { renderPointList(); $('trackStats').textContent = `${t('track_lbl')}: 0`; $('photoCount').textContent = `${t('photos_today')}: 0`; refreshPhotoUi(); showSync(); }
     $('dayBanner').textContent = V === T ? '' : t('day_past', { d: V.day });
@@ -1209,6 +1283,13 @@
   $('record').disabled = true;
   $('record').addEventListener('click', async () => {
     if (!lastFix) { setStatus(t('no_gps'), true); return; }
+    updateDraftSnow();
+    const snowInput = snowInputResult(draftSnowHeights, draftSnowMasses, draftSnowPlan);
+    if (snowInput.error) {
+      $('snowBox').open = true;
+      setStatus(t(snowInput.error === 'incomplete' ? 'snow_incomplete_status' : 'snow_invalid'), true);
+      return;
+    }
     $('record').disabled = true;
     try {
       const c = lastFix.coords;
@@ -1219,7 +1300,7 @@
       }, habFields(region, habitatByValue(region, habValue)), {
         description: $('note').value.trim(),
         latitude: c.latitude, longitude: c.longitude, altitude_m: c.altitude == null ? null : c.altitude, accuracy_m: c.accuracy == null ? null : c.accuracy,
-        signs: draftSigns.slice(), photo_next: 1
+        signs: draftSigns.slice(), snow: snowInput.metrics ? { plan: snowInput.metrics.plan.id, heights_cm: snowInput.metrics.heights, masses_g: snowInput.metrics.masses } : null, photo_next: 1
       });
       p.point_no = await nextPointNo(T.day);
       p.id = await dbAdd('points', p);
@@ -1231,6 +1312,7 @@
       markDirty('data', T.day);
       vibrate(60);
       $('note').value = ''; draftSigns = []; renderDraftSigns();
+      draftSnowHeights = Array(SNOW_HEIGHT_COUNT).fill(''); draftSnowMasses = Array(SNOW_MASS_COUNT).fill(''); draftSnowPlan = '4-1'; renderDraftSnow();
       setStatus(t('saved_point', { id: p.point_no, code: habitatCode(p), t: p.time_local, acc: Math.round(p.accuracy_m || 0) }) + (p.signs.length ? ` В· рџђѕ ${p.signs.length}` : ''));
       statusHold = Date.now() + 6000;
     } finally { $('record').disabled = false; }
@@ -1263,6 +1345,56 @@
     $('signsN').textContent = draftSigns.length;
     renderSignList($('signsList'), draftSigns, renderDraftSigns);
   }
+  function snowPlan(snow) {
+    return SNOW_PLANS.find((plan) => plan.id === snow?.plan)
+      || SNOW_PLANS.find((plan) => snow && snow.heights_cm?.length === plan.heights && snow.masses_g?.length === plan.masses)
+      || SNOW_PLANS[0];
+  }
+  function snowFieldsHtml(heights, masses, planId) {
+    const plan = SNOW_PLANS.find((item) => item.id === planId) || SNOW_PLANS[0];
+    const makeInputs = (kind, values, count) => Array.from({ length: count }, (_, i) =>
+      `<input type="text" inputmode="decimal" autocomplete="off" placeholder="0,0" aria-label="${esc(t(kind === 'height' ? 'snow_height_aria' : 'snow_mass_aria', { n: i + 1 }))}" data-snow-${kind}="${i}" value="${esc(values[i] == null ? '' : values[i])}">`).join('');
+    return `<div class="snow-label">${esc(t('snow_height'))} (${esc(t('snow_cm'))})</div><div class="snow-grid">${makeInputs('height', heights, plan.heights)}</div>`
+      + `<div class="snow-label">${esc(t('snow_mass'))} (${esc(t('snow_g'))})</div><div class="snow-grid">${makeInputs('mass', masses, plan.masses)}</div>`;
+  }
+  function snowFieldValues(container) {
+    return {
+      heights: Array.from(container.querySelectorAll('[data-snow-height]'), (input) => input.value),
+      masses: Array.from(container.querySelectorAll('[data-snow-mass]'), (input) => input.value)
+    };
+  }
+  function updateSnowSummary(fieldsId, summaryId, countId) {
+    const fields = $(fieldsId), values = snowFieldValues(fields);
+    const plan = SNOW_PLANS.find((item) => item.id === $(fieldsId === 'snowDraftFields' ? 'snowDraftPlan' : 'edSnowPlan').value) || SNOW_PLANS[0];
+    const hCount = values.heights.filter((v) => v.trim()).length, mCount = values.masses.filter((v) => v.trim()).length;
+    $(countId).textContent = `${hCount}/${plan.heights} · ${mCount}/${plan.masses}`;
+    const summary = $(summaryId), result = snowInputResult(values.heights, values.masses, plan.id);
+    summary.classList.toggle('error', !!result.error);
+    if (!result.hasInput) { summary.textContent = t('snow_hint'); return result; }
+    if (result.error === 'incomplete') { summary.textContent = t('snow_incomplete', { h: hCount, hn: plan.heights, m: mCount, mn: plan.masses }); return result; }
+    if (result.error) { summary.textContent = t('snow_invalid'); return result; }
+    const s = result.metrics;
+    summary.textContent = t('snow_result', {
+      hmean: fmtSnow(s.heightMean, 2), hsd: fmtSnow(s.heightSd, 2),
+      mmean: fmtSnow(s.massMean, 2), msd: fmtSnow(s.massSd, 2),
+      density: fmtSnow(s.densityMean, 4), density_sd: fmtSnow(s.densitySd, 4),
+      swe: fmtSnow(s.sweMean, 2), swe_sd: fmtSnow(s.sweSd, 2)
+    });
+    return result;
+  }
+  function renderDraftSnow() {
+    $('snowDraftPlan').value = draftSnowPlan;
+    $('snowDraftFields').innerHTML = snowFieldsHtml(draftSnowHeights, draftSnowMasses, draftSnowPlan);
+    updateSnowSummary('snowDraftFields', 'snowDraftSummary', 'snowDraftCount');
+  }
+  function updateDraftSnow() {
+    const values = snowFieldValues($('snowDraftFields'));
+    values.heights.forEach((v, i) => { draftSnowHeights[i] = v; });
+    values.masses.forEach((v, i) => { draftSnowMasses[i] = v; });
+    updateSnowSummary('snowDraftFields', 'snowDraftSummary', 'snowDraftCount');
+  }
+  $('snowDraftFields').addEventListener('input', updateDraftSnow);
+  $('snowDraftPlan').addEventListener('change', () => { updateDraftSnow(); draftSnowPlan = $('snowDraftPlan').value; renderDraftSnow(); });
   // adaptive "frequent" list: weights with exponential decay (half-life 3 days), per observer + region
   const favKey = (rid) => `fav|${observer}|${rid || '-'}`;
   async function bumpFavs(signs, rid) {
@@ -1354,7 +1486,14 @@
     const dd = V.points.some((p) => p.id === id) ? V : T;
     const p = dd.points.find((x) => x.id === id);
     if (!p) return;
-    ed = { dd, p, d: { region: p.region_id || '', hab: habValueOf(p), desc: p.description || '', lat: p.latitude, lon: p.longitude, moved: false }, signs: (p.signs || []).map((s) => Object.assign({}, s)), del: new Set(), dirty: false };
+    ed = {
+      dd, p, d: { region: p.region_id || '', hab: habValueOf(p), desc: p.description || '', lat: p.latitude, lon: p.longitude, moved: false },
+      signs: (p.signs || []).map((s) => Object.assign({}, s)),
+      snowPlan: snowPlan(p.snow).id,
+      snowHeights: Array.from({ length: SNOW_HEIGHT_COUNT }, (_, i) => p.snow && p.snow.heights_cm[i] != null ? String(p.snow.heights_cm[i]) : ''),
+      snowMasses: Array.from({ length: SNOW_MASS_COUNT }, (_, i) => p.snow && p.snow.masses_g[i] != null ? String(p.snow.masses_g[i]) : ''),
+      del: new Set(), dirty: false
+    };
     $('editOv').classList.remove('hidden');
     renderEdit();
   }
@@ -1381,11 +1520,28 @@
     $('edPhAdd').disabled = false;
     $('edSignsN').textContent = ed.signs.length;
     renderSignList($('edSigns'), ed.signs, () => { edDirty(); renderEdit(); });
+    $('edSnowPlan').value = ed.snowPlan;
+    $('edSnowFields').innerHTML = snowFieldsHtml(ed.snowHeights, ed.snowMasses, ed.snowPlan);
+    updateSnowSummary('edSnowFields', 'edSnowSummary', 'edSnowCount');
     $('edSave').disabled = !ed.dirty;
   }
   $('edRegion').addEventListener('change', () => { ed.d.region = $('edRegion').value; if (!habitatByValue(ed.d.region, ed.d.hab)) ed.d.hab = ''; edDirty(); renderEdit(); });
   $('edHab').addEventListener('click', () => openHabPicker(ed.d.region, ed.d.hab, (v) => { ed.d.hab = v; ed.habChanged = true; edDirty(); renderEdit(); }));
   $('edDesc').addEventListener('input', () => { ed.d.desc = $('edDesc').value; edDirty(); });
+  $('edSnowFields').addEventListener('input', () => {
+    const values = snowFieldValues($('edSnowFields'));
+    values.heights.forEach((v, i) => { ed.snowHeights[i] = v; });
+    values.masses.forEach((v, i) => { ed.snowMasses[i] = v; });
+    updateSnowSummary('edSnowFields', 'edSnowSummary', 'edSnowCount');
+    edDirty();
+  });
+  $('edSnowPlan').addEventListener('change', () => {
+    const values = snowFieldValues($('edSnowFields'));
+    values.heights.forEach((v, i) => { ed.snowHeights[i] = v; });
+    values.masses.forEach((v, i) => { ed.snowMasses[i] = v; });
+    ed.snowPlan = $('edSnowPlan').value;
+    renderEdit(); edDirty();
+  });
   $('edPhotos').addEventListener('click', (e) => {
     const x = e.target.closest('[data-x]');
     if (x) { const id = Number(x.dataset.x); if (ed.del.has(id)) ed.del.delete(id); else ed.del.add(id); edDirty(); renderEdit(); return; }
@@ -1404,8 +1560,15 @@
   $('edBack').addEventListener('click', () => $('edCancel').click());
   $('edSave').addEventListener('click', async () => {
     const { p, d, dd } = ed;
+    const snowInput = snowInputResult(ed.snowHeights, ed.snowMasses, ed.snowPlan);
+    if (snowInput.error) {
+      $('edSnowBox').open = true;
+      setStatus(t(snowInput.error === 'incomplete' ? 'snow_incomplete_status' : 'snow_invalid'), true);
+      return;
+    }
     if (d.region !== (p.region_id || '') || ed.habChanged) Object.assign(p, habFields(d.region, habitatByValue(d.region, d.hab)));
     p.description = d.desc.trim();
+    p.snow = snowInput.metrics ? { plan: snowInput.metrics.plan.id, heights_cm: snowInput.metrics.heights, masses_g: snowInput.metrics.masses } : null;
     if (d.moved) {
       if (!p.coords_edited) { p.orig_latitude = p.latitude; p.orig_longitude = p.longitude; }
       p.latitude = d.lat; p.longitude = d.lon;
@@ -2020,7 +2183,11 @@
   $('sharePoints').addEventListener('click', () => {
     $('shareModal').classList.add('hidden');
     const b = fileBase(V.day);
-    const files = [new File([buildCsv(V)], `${b}.csv`, { type: 'text/csv' }), new File([buildAnimalsCsv(V)], `${b}-animals.csv`, { type: 'text/csv' })];
+    const files = [
+      new File([buildCsv(V)], `${b}.csv`, { type: 'text/csv' }),
+      new File([buildAnimalsCsv(V)], `${b}-animals.csv`, { type: 'text/csv' }),
+      new File([buildSnowCsv(V)], `${b}-snow.csv`, { type: 'text/csv' })
+    ];
     if (!canShareFiles(files)) { setStatus(t('share_unsupported'), true); return; }
     shareFiles(files, b);
   });
