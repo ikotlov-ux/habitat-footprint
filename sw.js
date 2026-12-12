@@ -1,6 +1,6 @@
 ﻿/* NB: the origin ikotlov-ux.github.io is shared with Habitat 32 (khingan-field-app): delete only our own hf-shell-* caches. */
 /* Offline app-shell cache + tile cache + Background Sync upload for Habitat/Footprint. Bump CACHE on every release. */
-const CACHE = 'hf-shell-v44';
+const CACHE = 'hf-shell-v45';
 const TILES = 'fp-tiles';
 const SHELL = [
   './', './index.html', './app.js', './i18n.js', './habitats.js', './sync-core.js', './measure.js', './manifest.webmanifest',
@@ -12,7 +12,10 @@ importScripts('./sync-core.js');
 
 self.addEventListener('install', (e) => {
   // cache:'reload' bypasses the HTTP cache so a new release never stores stale files
-  e.waitUntil(caches.open(CACHE).then((c) => c.addAll(SHELL.map((u) => new Request(u, { cache: 'reload' })))).then(() => self.skipWaiting()));
+  e.waitUntil(caches.open(CACHE).then((c) => c.addAll(SHELL.map((u) => new Request(u, { cache: 'reload' })))));
+});
+self.addEventListener('message', (e) => {
+  if (e.data && e.data.type === 'SKIP_WAITING') self.skipWaiting();
 });
 self.addEventListener('activate', (e) => {
   e.waitUntil(caches.keys().then((keys) => Promise.all(keys.filter((k) => k.startsWith('hf-shell-') && k !== CACHE).map((k) => caches.delete(k)))).then(() => self.clients.claim()));

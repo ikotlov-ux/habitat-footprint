@@ -7,7 +7,7 @@
   'use strict';
 
   // ---------- constants ----------
-  const APP_VERSION = '44';
+  const APP_VERSION = '45';
   const APP_NAME = 'Habitat/Footprint';
   const LS = 'hf_';                                 // localStorage prefix (old app used fp_)
   const TRACK_MIN_SECONDS = 5;
@@ -355,8 +355,8 @@
 
   // ---------- compass + level ----------
   const RUMBS = [
-    { en: 'N', ru: 'РЎ', zh: 'еЊ—' }, { en: 'NE', ru: 'РЎР’', zh: 'дёњеЊ—' }, { en: 'E', ru: 'Р’', zh: 'дёњ' }, { en: 'SE', ru: 'Р®Р’', zh: 'дёњеЌ—' },
-    { en: 'S', ru: 'Р®', zh: 'еЌ—' }, { en: 'SW', ru: 'Р®Р—', zh: 'иҐїеЌ—' }, { en: 'W', ru: 'Р—', zh: 'иҐї' }, { en: 'NW', ru: 'РЎР—', zh: 'иҐїеЊ—' }
+    { en: 'N', ru: 'С', zh: '北' }, { en: 'NE', ru: 'СВ', zh: '东北' }, { en: 'E', ru: 'В', zh: '东' }, { en: 'SE', ru: 'ЮВ', zh: '东南' },
+    { en: 'S', ru: 'Ю', zh: '南' }, { en: 'SW', ru: 'ЮЗ', zh: '西南' }, { en: 'W', ru: 'З', zh: '西' }, { en: 'NW', ru: 'СЗ', zh: '西北' }
   ];
   function rumbOf(h) { return RUMBS[Math.round(((h % 360) + 360) % 360 / 45) % 8]; }
   const rumbLabel = (r) => (lang === 'zh' ? r.zh : r.ru);
@@ -415,9 +415,9 @@
   let camUiRaf = 0;
   function scheduleCamUi() { if (!camUiRaf) camUiRaf = requestAnimationFrame(() => { camUiRaf = 0; updateCompassUi(); }); }
   function updateCompassUi() {
-    $('compassState').textContent = heading == null ? `${t('compass')}: вЂ”` : `${t('compass')}: ${Math.round(heading)}В° ${rumbLabel(rumbOf(heading))}`;
+    $('compassState').textContent = heading == null ? `${t('compass')}: —` : `${t('compass')}: ${Math.round(heading)}° ${rumbLabel(rumbOf(heading))}`;
     if ($('camModal').classList.contains('hidden')) return;
-    if (heading == null) { $('camRumb').firstChild.nodeValue = 'вЂ”'; $('camRumbSub').textContent = compassOn ? t('cam_wait') : t('cam_none'); }
+    if (heading == null) { $('camRumb').firstChild.nodeValue = '—'; $('camRumbSub').textContent = compassOn ? t('cam_wait') : t('cam_none'); }
     else { $('camRumb').firstChild.nodeValue = rumbLabel(rumbOf(heading)); $('camRumbSub').textContent = `${Math.round(heading)}${t('cam_mag')}`; }
     $('roseDial').setAttribute('transform', `rotate(${heading == null ? 0 : -heading} 50 50)`);
     drawCamOverlay(); drawLevel();
@@ -440,7 +440,7 @@
       const x1 = Math.max(2, cx - half), x2 = Math.min(W - 2, cx + half);
       if (x2 - x1 < 4) return;
       s += `<rect x="${x1}" y="${inset}" width="${x2 - x1}" height="${H - inset * 2}" fill="rgba(255,213,79,0.08)" stroke="#ffd54f" stroke-width="2" stroke-dasharray="8 5"/>`;
-      s += `<text x="${(x1 + x2) / 2}" y="${inset + 18}" fill="#ffd54f" font-size="14" font-weight="700" text-anchor="middle">${t('ph_no')}${ph.seq} В· ${Math.round(ph.heading_deg)}В°</text>`;
+      s += `<text x="${(x1 + x2) / 2}" y="${inset + 18}" fill="#ffd54f" font-size="14" font-weight="700" text-anchor="middle">${t('ph_no')}${ph.seq} · ${Math.round(ph.heading_deg)}°</text>`;
     });
     for (let k = 0; k < 8; k++) {
       const a = k * 45, d = diff(a);
@@ -449,7 +449,7 @@
       const col = k === 0 ? '#e53935' : '#ffffff';
       s += `<line x1="${x}" y1="0" x2="${x}" y2="${H}" stroke="${col}" stroke-width="${k === 0 ? 3 : 2}" stroke-opacity="0.7"/>`;
       s += `<text x="${x}" y="${H * 0.3}" fill="${col}" font-size="22" font-weight="800" text-anchor="middle" stroke="#000" stroke-width="0.6">${rumbLabel(RUMBS[k])}</text>`;
-      s += `<text x="${x}" y="${H * 0.3 + 20}" fill="#fff" font-size="13" text-anchor="middle" stroke="#000" stroke-width="0.4">${a}В°</text>`;
+      s += `<text x="${x}" y="${H * 0.3 + 20}" fill="#fff" font-size="13" text-anchor="middle" stroke="#000" stroke-width="0.4">${a}°</text>`;
     }
     svg.innerHTML = s;
   }
@@ -472,7 +472,7 @@
       s += `<circle cx="${cx}" cy="${cy}" r="${R}" fill="none" stroke="#fff" stroke-opacity=".8" stroke-width="2"/><circle cx="${cx}" cy="${cy}" r="${R * 0.28}" fill="none" stroke="#fff" stroke-opacity=".8" stroke-width="2"/>`;
       s += `<line x1="${cx - R * 1.15}" y1="${cy}" x2="${cx - R * 0.35}" y2="${cy}" stroke="#fff" stroke-opacity=".6"/><line x1="${cx + R * 0.35}" y1="${cy}" x2="${cx + R * 1.15}" y2="${cy}" stroke="#fff" stroke-opacity=".6"/>`;
       s += `<circle cx="${cx + bx}" cy="${cy + by}" r="${R * 0.22}" fill="${col}" fill-opacity=".75" stroke="#000" stroke-opacity=".5"/>`;
-      badge.textContent = `${t('view_down')} В· ${t('lvl_dev')} ${Math.round(tl.nadir)}В°`;
+      badge.textContent = `${t('view_down')} · ${t('lvl_dev')} ${Math.round(tl.nadir)}°`;
     } else {
       const ang = Math.atan2(tilt.ux, tilt.uy) / D2R;
       const dy = Math.max(-H / 2, Math.min(H / 2, tl.pitch * (H / 65)));
@@ -481,7 +481,7 @@
       s += `<line x1="${cx - 70}" y1="${cy}" x2="${cx - 30}" y2="${cy}" stroke="#fff" stroke-width="3"/><line x1="${cx + 30}" y1="${cy}" x2="${cx + 70}" y2="${cy}" stroke="#fff" stroke-width="3"/>`;
       s += `<g transform="translate(${cx} ${cy + dy}) rotate(${ang})"><line x1="${-W}" y1="0" x2="${W}" y2="0" stroke="${col}" stroke-width="2.5" stroke-dasharray="${ok ? '0' : '14 8'}"/></g>`;
       const sp = (x) => (x > 0 ? '+' : '') + Math.round(x);
-      badge.textContent = `${viewLabel(v)} В· ${t('lvl_pitch')} ${sp(tl.pitch)}В° В· ${t('lvl_roll')} ${Math.abs(Math.round(tl.roll))}В°`;
+      badge.textContent = `${viewLabel(v)} · ${t('lvl_pitch')} ${sp(tl.pitch)}° · ${t('lvl_roll')} ${Math.abs(Math.round(tl.roll))}°`;
     }
     badge.className = 'viewbadge' + (ok ? ' ok' : '');
     svg.innerHTML = s;
@@ -513,10 +513,10 @@
   let tdtKey = lsGet('tdtkey') || '';
   const tdtUrl = (layer) => TDT_URL(layer).replace('{tk}', tdtKey);
   const osmSrc = new ol.source.OSM({ url: OSM_URL, crossOrigin: 'anonymous' });
-  const satSrc = new ol.source.XYZ({ url: SAT_URL, attributions: 'Imagery В© Esri, Maxar, Earthstar Geographics', maxZoom: 19, crossOrigin: 'anonymous' });
+  const satSrc = new ol.source.XYZ({ url: SAT_URL, attributions: 'Imagery © Esri, Maxar, Earthstar Geographics', maxZoom: 19, crossOrigin: 'anonymous' });
   const osmLayer = new ol.layer.Tile({ source: osmSrc });
   const satLayer = new ol.layer.Tile({ visible: false, source: satSrc });
-  const tdtSrc = (layer) => new ol.source.XYZ({ url: tdtUrl(layer), attributions: 'В© е¤©ењ°е›ѕ GS(2024)1140еЏ·', maxZoom: 18 });
+  const tdtSrc = (layer) => new ol.source.XYZ({ url: tdtUrl(layer), attributions: '© 天地图 GS(2024)1140号', maxZoom: 18 });
   const tdtVecLayer = new ol.layer.Tile({ visible: false, source: tdtSrc('vec_w') });
   const tdtCvaLayer = new ol.layer.Tile({ visible: false, source: tdtSrc('cva_w') });
   const tdtImgLayer = new ol.layer.Tile({ visible: false, source: tdtSrc('img_w') });
@@ -524,28 +524,28 @@
   const PC_WC2021 = '940d56fc80d1d9dc292442a5ab8bcfee';
   const LC_DEFS = {
     wc: { name: 'ESA WorldCover 2021, 10 m', minZoom: 8, years: null,
-      attr: 'В© ESA WorldCover 2021 (Copernicus Sentinel data) В· Microsoft Planetary Computer',
+      attr: '© ESA WorldCover 2021 (Copernicus Sentinel data) · Microsoft Planetary Computer',
       url: (z, x, y) => `https://planetarycomputer.microsoft.com/api/data/v1/mosaic/${PC_WC2021}/tiles/WebMercatorQuad/${z}/${x}/${y}@1x.png?collection=esa-worldcover&assets=map&colormap_name=esa-worldcover`,
-      legend: [[10, '#006400', 'Р”СЂРµРІРµСЃРЅС‹Р№ РїРѕРєСЂРѕРІ', 'жћ—ењ°'], [20, '#ffbb22', 'РљСѓСЃС‚Р°СЂРЅРёРєРё', 'зЃЊдё›'], [30, '#ffff4c', 'РўСЂР°РІСЏРЅРёСЃС‚Р°СЏ СЂР°СЃС‚РёС‚РµР»СЊРЅРѕСЃС‚СЊ', 'иЌ‰ењ°'],
-        [40, '#f096ff', 'РџР°С€РЅРё', 'иЂ•ењ°'], [50, '#fa0000', 'Р—Р°СЃС‚СЂРѕР№РєР°', 'е»єи®ѕз”Ёењ°'], [60, '#b4b4b4', 'Р“РѕР»С‹Рµ / СЂРµРґРєР°СЏ СЂР°СЃС‚РёС‚РµР»СЊРЅРѕСЃС‚СЊ', 'иЈёењ°/зЁЂз–Џж¤Ќиў«'],
-        [70, '#f0f0f0', 'РЎРЅРµРі Рё Р»С‘Рґ', 'е†°й›Є'], [80, '#0064c8', 'РџРѕСЃС‚РѕСЏРЅРЅС‹Рµ РІРѕРґРѕС‘РјС‹', 'ж°ёд№…ж°ґдЅ“'], [90, '#0096a0', 'РўСЂР°РІСЏРЅС‹Рµ РІРѕРґРЅРѕ-Р±РѕР»РѕС‚РЅС‹Рµ', 'иЌ‰жњ¬ж№їењ°'],
-        [95, '#00cf75', 'РњР°РЅРіСЂС‹', 'зєўж ‘жћ—'], [100, '#fae6a0', 'РњС…Рё Рё Р»РёС€Р°Р№РЅРёРєРё', 'и‹”и—“дёЋењ°иЎЈ']] },
+      legend: [[10, '#006400', 'Древесный покров', '树木覆盖'], [20, '#ffbb22', 'Кустарники', '灌木地'], [30, '#ffff4c', 'Травянистая растительность', '草地'],
+        [40, '#f096ff', 'Пашни', '耕地'], [50, '#fa0000', 'Застройка', '建成区'], [60, '#b4b4b4', 'Голые / редкая растительность', '裸地/稀疏植被'],
+        [70, '#f0f0f0', 'Снег и лёд', '雪和冰'], [80, '#0064c8', 'Постоянные водоёмы', '永久性水体'], [90, '#0096a0', 'Травяные водно-болотные угодья', '草本湿地'],
+        [95, '#00cf75', 'Мангры', '红树林'], [100, '#fae6a0', 'Мхи и лишайники', '苔藓和地衣']] },
     esri: { name: 'Esri Sentinel-2 Land Cover, 10 m', minZoom: 0, years: [2017, 2025], defYear: 2025,
-      attr: 'В© Esri, Impact Observatory, Microsoft (Sentinel-2 10 m Land Cover)',
+      attr: '© Esri, Impact Observatory, Microsoft (Sentinel-2 10 m Land Cover)',
       url: null,
-      legend: [[1, '#1a5bab', 'Р’РѕРґР°', 'ж°ґдЅ“'], [2, '#358221', 'Р”РµСЂРµРІСЊСЏ', 'ж ‘жњЁ'], [4, '#87d19e', 'Р—Р°С‚РѕРїР»СЏРµРјР°СЏ СЂР°СЃС‚РёС‚РµР»СЊРЅРѕСЃС‚СЊ', 'ж·№жІЎж¤Ќиў«'],
-        [5, '#ffdb5c', 'РџР°С€РЅРё', 'иЂ•ењ°'], [7, '#ed022a', 'Р—Р°СЃС‚СЂРѕР№РєР°', 'е»єи®ѕз”Ёењ°'], [8, '#ede9e4', 'Р“РѕР»С‹Рµ Р·РµРјР»Рё', 'иЈёењ°'],
-        [9, '#f2faff', 'РЎРЅРµРі Рё Р»С‘Рґ', 'е†°й›Є'], [10, '#c8c8c8', 'РћР±Р»Р°РєР°', 'дє‘'], [11, '#efcfa8', 'Р›СѓРіР° Рё РїР°СЃС‚Р±РёС‰Р°', 'иЌ‰ењ°/з‰§ењє']] },
+      legend: [[1, '#1a5bab', 'Вода', '水体'], [2, '#358221', 'Деревья', '树木'], [4, '#87d19e', 'Затапливаемая растительность', '淹没植被'],
+        [5, '#ffdb5c', 'Пашни', '耕地'], [7, '#ed022a', 'Застройка', '建成区'], [8, '#ede9e4', 'Голые земли', '裸地'],
+        [9, '#f2faff', 'Снег и лёд', '雪和冰'], [10, '#c8c8c8', 'Облака', '云'], [11, '#efcfa8', 'Луга и пастбища', '草地/牧场']] },
     modis: { name: 'MODIS MCD12Q1 IGBP, 500 m', minZoom: 0, maxNative: 8, years: [2001, 2024], defYear: 2024,
       attr: 'NASA GIBS / MODIS MCD12Q1',
       url: (z, x, y, yr) => `https://gibs.earthdata.nasa.gov/wmts/epsg3857/best/MODIS_Combined_L3_IGBP_Land_Cover_Type_Annual/default/${yr}-01-01/GoogleMapsCompatible_Level8/${z}/${y}/${x}.png`,
-      legend: [[1, '#218a21', 'Р’РµС‡РЅРѕР·РµР»С‘РЅС‹Рµ С…РІРѕР№РЅС‹Рµ Р»РµСЃР°', 'еёёз»їй’€еЏ¶жћ—'], [2, '#31cc31', 'Р’РµС‡РЅРѕР·РµР»С‘РЅС‹Рµ С€РёСЂРѕРєРѕР»РёСЃС‚РІРµРЅРЅС‹Рµ Р»РµСЃР°', 'еёёз»їй”еЏ¶жћ—'],
-        [3, '#98cc31', 'Р›РёСЃС‚РѕРїР°РґРЅС‹Рµ С…РІРѕР№РЅС‹Рµ Р»РµСЃР°', 'иђЅеЏ¶й’€еЏ¶жћ—'], [4, '#96fa96', 'Р›РёСЃС‚РѕРїР°РґРЅС‹Рµ С€РёСЂРѕРєРѕР»РёСЃС‚РІРµРЅРЅС‹Рµ Р»РµСЃР°', 'иђЅеЏ¶й”еЏ¶жћ—'],
-        [5, '#8dba8d', 'РЎРјРµС€Р°РЅРЅС‹Рµ Р»РµСЃР°', 'ж··дє¤жћ—'], [6, '#ba8d8d', 'РЎРѕРјРєРЅСѓС‚С‹Рµ РєСѓСЃС‚Р°СЂРЅРёРєРё', 'йѓЃй—­зЃЊдё›'], [7, '#f5deb3', 'Р Р°Р·СЂРµР¶РµРЅРЅС‹Рµ РєСѓСЃС‚Р°СЂРЅРёРєРё', 'зЁЂз–ЏзЃЊдё›'],
-        [8, '#daeb9d', 'Р›РµСЃРёСЃС‚С‹Рµ СЃР°РІР°РЅРЅС‹', 'жњЁжњ¬зЁЂж ‘иЌ‰еЋџ'], [9, '#ffd500', 'РЎР°РІР°РЅРЅС‹', 'зЁЂж ‘иЌ‰еЋџ'], [10, '#f0b967', 'РўСЂР°РІСЏРЅС‹Рµ СЃРѕРѕР±С‰РµСЃС‚РІР°', 'иЌ‰ењ°'],
-        [11, '#4783b5', 'РџРѕСЃС‚РѕСЏРЅРЅС‹Рµ РІРѕРґРЅРѕ-Р±РѕР»РѕС‚РЅС‹Рµ СѓРіРѕРґСЊСЏ', 'ж°ёд№…ж№їењ°'], [12, '#faef73', 'РџР°С€РЅРё', 'иЂ•ењ°'], [13, '#ff0000', 'Р—Р°СЃС‚СЂРѕР№РєР°', 'еџЋеё‚е’Ње»єи®ѕз”Ёењ°'],
-        [14, '#999356', 'РњРѕР·Р°РёРєР° РїР°С€РµРЅ Рё РµСЃС‚РµСЃС‚РІРµРЅРЅРѕР№ СЂР°СЃС‚РёС‚РµР»СЊРЅРѕСЃС‚Рё', 'иЂ•ењ°/и‡Єз„¶ж¤Ќиў«й•¶еµЊ'], [15, '#ffffff', 'РџРѕСЃС‚РѕСЏРЅРЅС‹Рµ СЃРЅРµРі Рё Р»С‘Рґ', 'ж°ёд№…е†°й›Є'],
-        [16, '#bfbfbd', 'Р‘РµСЃРїР»РѕРґРЅС‹Рµ Р·РµРјР»Рё', 'иЈёењ°'], [17, '#86cae3', 'Р’РѕРґРѕС‘РјС‹', 'ж°ґдЅ“']] }
+      legend: [[1, '#218a21', 'Вечнозелёные хвойные леса', '常绿针叶林'], [2, '#31cc31', 'Вечнозелёные широколиственные леса', '常绿阔叶林'],
+        [3, '#98cc31', 'Лиственные хвойные леса', '落叶针叶林'], [4, '#96fa96', 'Лиственные широколиственные леса', '落叶阔叶林'],
+        [5, '#8dba8d', 'Смешанные леса', '混交林'], [6, '#ba8d8d', 'Густые кустарники', '稠密灌木丛'], [7, '#f5deb3', 'Разреженные кустарники', '稀疏灌木丛'],
+        [8, '#daeb9d', 'Лесистые саванны', '木本稀树草原'], [9, '#ffd500', 'Саванны', '稀树草原'], [10, '#f0b967', 'Травяные сообщества', '草地'],
+        [11, '#4783b5', 'Постоянные водно-болотные угодья', '永久性湿地'], [12, '#faef73', 'Пашни', '耕地'], [13, '#ff0000', 'Застройка и городские территории', '城市和建成区'],
+        [14, '#999356', 'Мозаика пашен и естественной растительности', '耕地/自然植被镶嵌区'], [15, '#ffffff', 'Постоянный снег и лёд', '永久性冰雪'],
+        [16, '#bfbfbd', 'Бесплодные земли', '裸地'], [17, '#86cae3', 'Водоёмы', '水体']] }
   };
   const esriGrid = ol.tilegrid.createXYZ({ maxZoom: 19 });
   function esriUrl(tc, yr) {
@@ -1741,7 +1741,7 @@
   function selectedPoint() { return T.points.find((p) => String(p.id) === $('photoPoint').value) || null; }
   function contrastOn(view) { return cam.contrast === 'on' || (cam.contrast === 'auto' && view === 'down'); }
   function updateCamButtons() {
-    $('camContrast').textContent = `в—ђ ${t('contrast')}: ${t('ct_' + cam.contrast)}`;
+    $('camContrast').textContent = `${t('contrast')}: ${t('ct_' + cam.contrast)}`;
     $('camContrast').classList.toggle('on', cam.contrast !== 'off');
     $('camMeasure').classList.toggle('on', cam.measureNext);
     const tl = freshTilt();
@@ -2046,19 +2046,19 @@
   function levelText(meta) {
     if (meta.pitch_deg == null) return meta.view ? viewLabel(meta.view) : t('lvl_none');
     const sp = (x) => (x > 0 ? '+' : '') + Math.round(x);
-    if (meta.view === 'down') return `${t('lvl_pitch')} ${sp(meta.pitch_deg)}В° (${t('lvl_dev')} ${Math.round(meta.nadir_deg)}В°) В· ${viewLabel('down')}`;
-    return `${t('lvl_pitch')} ${sp(meta.pitch_deg)}В° В· ${t('lvl_roll')} ${Math.abs(Math.round(meta.roll_deg))}В° В· ${viewLabel(meta.view)}`;
+    if (meta.view === 'down') return `${t('lvl_pitch')} ${sp(meta.pitch_deg)}° (${t('lvl_dev')} ${Math.round(meta.nadir_deg)}°) · ${viewLabel('down')}`;
+    return `${t('lvl_pitch')} ${sp(meta.pitch_deg)}° · ${t('lvl_roll')} ${Math.abs(Math.round(meta.roll_deg))}° · ${viewLabel(meta.view)}`;
   }
   function composeFinal(work, meta, opts, info) {
     const w = work.width, h = work.height;
     const fs = Math.max(16, Math.round(w / 58)), lh = Math.round(fs * 1.38), pd = Math.round(fs * 0.6);
     const m = opts.m;
-    const size = m ? ` В· ${t('st_track')} ${fmt1(Math.max(m.fr.w, m.fr.h))} Г— ${fmt1(Math.min(m.fr.w, m.fr.h))} ${t('cm')} (${m.mode === 'card' ? t('st_card') : t('st_obj', { l: fmt1(m.len) })})` : '';
+    const size = m ? ` · ${t('st_track')} ${fmt1(Math.max(m.fr.w, m.fr.h))} × ${fmt1(Math.min(m.fr.w, m.fr.h))} ${t('cm')} (${m.mode === 'card' ? t('st_card') : t('st_obj', { l: fmt1(m.len) })})` : '';
     const lines = [
-      [`${t('pt_word')} ${t('pt_no')}${info.point_no} В· ${t('ph_word')} ${t('ph_no')}${info.seq}`, `  В·  ${info.filename}  В·  ${meta.datetime_local}`],
-      [`${meta.latitude != null ? meta.latitude.toFixed(6) + ', ' + meta.longitude.toFixed(6) : 'no GPS'}${meta.accuracy_m != null ? ' В±' + Math.round(meta.accuracy_m) + ' m' : ''}${meta.altitude_m != null ? '  h ' + Math.round(meta.altitude_m) + ' m' : ''}`],
-      [`${meta.heading_deg != null ? 'Az ' + Math.round(meta.heading_deg) + 'В° ' + meta.rumb_en + ' В· ' + meta.rumb_ru + ' В· ' + meta.rumb_zh + ' (magn.)' : 'Az: n/a'}  В·  ${info.class_code} ${info.class_name}`],
-      [levelText(meta) + size + (opts.contrast ? ` В· ${t('st_contrast')}` : '')]
+      [`${t('pt_word')} ${t('pt_no')}${info.point_no} · ${t('ph_word')} ${t('ph_no')}${info.seq}`, `  ·  ${info.filename}  ·  ${meta.datetime_local}`],
+      [`${meta.latitude != null ? meta.latitude.toFixed(6) + ', ' + meta.longitude.toFixed(6) : 'no GPS'}${meta.accuracy_m != null ? ' ±' + Math.round(meta.accuracy_m) + ' m' : ''}${meta.altitude_m != null ? '  h ' + Math.round(meta.altitude_m) + ' m' : ''}`],
+      [`${meta.heading_deg != null ? 'Az ' + Math.round(meta.heading_deg) + '° ' + meta.rumb_en + ' · ' + meta.rumb_ru + ' · ' + meta.rumb_zh + ' (magn.)' : 'Az: n/a'}  ·  ${info.class_code} ${info.class_name}`],
+      [levelText(meta) + size + (opts.contrast ? ` · ${t('st_contrast')}` : '')]
     ];
     const bh = lines.length * lh + pd * 2;
     const cv = document.createElement('canvas'); cv.width = w; cv.height = h + bh;
@@ -2153,7 +2153,7 @@
     markDirty('data', dd.day);
     drawCamOverlay();
     if (ed && ed.p === p) renderEdit();
-    const msg = t('photo_saved', { f: info.filename }) + (meta.heading_deg != null ? ` (${Math.round(meta.heading_deg)}В° ${rumbLabel(rumbOf(meta.heading_deg))})` : '') + (m ? ` В· ${fmt1(rec.track_length_cm)} Г— ${fmt1(rec.track_width_cm)} ${t('cm')}` : '');
+    const msg = t('photo_saved', { f: info.filename }) + (meta.heading_deg != null ? ` (${Math.round(meta.heading_deg)}° ${rumbLabel(rumbOf(meta.heading_deg))})` : '') + (m ? ` · ${fmt1(rec.track_length_cm)} × ${fmt1(rec.track_width_cm)} ${t('cm')}` : '');
     setStatus(msg); statusHold = Date.now() + 5000;
     if (!$('camModal').classList.contains('hidden')) toast(msg);
   }
@@ -2203,18 +2203,42 @@
 
   // ---------- service worker ----------
   if ('serviceWorker' in navigator && window.isSecureContext) {
+    let updateWorker = null;
+    let reloadAfterUpdate = false;
+    const showUpdate = (worker) => {
+      if (!worker || worker === navigator.serviceWorker.controller) return;
+      updateWorker = worker;
+      $('updateBar').classList.remove('hidden');
+    };
+    const watchInstallingWorker = (worker) => {
+      if (!worker) return;
+      worker.addEventListener('statechange', () => {
+        if (worker.state === 'installed' && navigator.serviceWorker.controller) showUpdate(worker);
+      });
+    };
     window.addEventListener('load', () => {
       navigator.serviceWorker.register('sw.js', { updateViaCache: 'none' }).then((reg) => {
-        const check = () => { if (navigator.onLine) reg.update().catch(() => {}); };
-        window.addEventListener('online', check); setInterval(check, 30 * 60000);
-      }).catch(() => {});
-      let hadController = !!navigator.serviceWorker.controller;
+        if (reg.waiting && navigator.serviceWorker.controller) showUpdate(reg.waiting);
+        watchInstallingWorker(reg.installing);
+        reg.addEventListener('updatefound', () => watchInstallingWorker(reg.installing));
+        const check = () => {
+          if (navigator.onLine) reg.update().catch(() => setStatus(t('update_check_failed'), true));
+        };
+        check();
+        window.addEventListener('online', check);
+        document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible') check(); });
+        setInterval(check, 3 * 60 * 60 * 1000);
+      }).catch(() => setStatus(t('update_check_failed'), true));
       navigator.serviceWorker.addEventListener('controllerchange', () => {
-        if (!hadController) { hadController = true; return; }
-        $('updateBar').classList.remove('hidden');
+        if (reloadAfterUpdate) location.reload();
       });
     });
-    $('updateNow').addEventListener('click', () => location.reload());
+    $('updateNow').addEventListener('click', () => {
+      if (!updateWorker) return;
+      reloadAfterUpdate = true;
+      $('updateNow').disabled = true;
+      updateWorker.postMessage({ type: 'SKIP_WAITING' });
+    });
   }
 
   // ---------- boot ----------
