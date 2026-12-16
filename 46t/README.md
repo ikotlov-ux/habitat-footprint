@@ -2,7 +2,7 @@
 
 This directory is an isolated test copy of Habitat/Footprint. It checks Baidu OAuth authorization only; it does not upload files to Baidu. The 46t build uses separate IndexedDB, localStorage keys, OPFS directory, service-worker cache, tile cache, and Yandex test folder so it cannot reuse production app state.
 
-The OAuth test requires a Baidu Netdisk Open Platform AppKey and a registered callback URL matching the deployed `46t/` page. It uses Baidu's no-server implicit grant; the token is not stored, sent to any API, or displayed. Baidu documents this grant as expiring in about 30 days without refresh support. A successful OAuth response does not prove that the app can upload into `/Habitat32`; verify directory permissions and browser API/CORS behavior separately before implementing uploads.
+The OAuth test requires a Baidu Netdisk Open Platform AppKey and a registered callback URL matching the deployed `46t/` page. It uses Baidu's no-server implicit grant; the token is not stored, sent to any API, or displayed. OAuth state and the public AppKey are kept in localStorage for up to 30 minutes so authorization survives Android browser suspension. Baidu documents this grant as expiring in about 30 days without refresh support. A successful OAuth response does not prove that the app can upload into `/Habitat32`; verify directory permissions and browser API/CORS behavior separately before implementing uploads.
 
 After publishing this folder under the project site, the intended test URL is:
 

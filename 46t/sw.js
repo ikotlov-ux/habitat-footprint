@@ -1,4 +1,4 @@
-﻿/* Isolated test build: keep storage and caches separate from production and Habitat 32. */
+/* Isolated test build: keep storage and caches separate from production and Habitat 32. */
 const CACHE = 'hf46t-shell-v3';
 const TILES = 'fp-tiles-46t';
 const SHELL = [

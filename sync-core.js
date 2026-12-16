@@ -1,5 +1,5 @@
-/* Habitat/Footprint — Yandex Disk upload core. Shared by the page (app.js) and the service worker (sw.js).
- * Uploads every item of the IndexedDB "outbox" store ({path, blob, updated}) to Yandex Disk via the REST API:
+/* Habitat/Footprint — cloud upload core. Shared by the page and service worker.
+ * Uploads every item of the IndexedDB "outbox" store ({path, blob, updated}) through an adapter:
  *   PUT  /v1/disk/resources?path=<dir>            (create folders, 409 = exists)
  *   GET  /v1/disk/resources/upload?path=<file>&overwrite=true  -> {href, method}
  *   PUT  <href> body=blob
@@ -47,39 +47,40 @@
     catch (e) { if (e && e.name === 'AbortError') throw new Error('timeout'); throw e; }
     finally { if (t) clearTimeout(t); }
   }
-  const dirCache = new Set();
-  async function ensureDir(token, dir) {
-    if (dirCache.has(dir)) return;
-    const parts = dir.split('/').filter(Boolean);
-    let cur = '';
-    for (const p of parts) {
-      cur += '/' + p;
-      if (dirCache.has(cur)) continue;
-      const r = await check(await fetchT(`${API}?path=${encodeURIComponent(cur)}`, { method: 'PUT', headers: hdr(token) }, 30000), 'mkdir');
-      if (!(r.ok || r.status === 409)) throw new Error(`mkdir ${cur}: HTTP ${r.status}`);
-      dirCache.add(cur);
+  function yandexAdapter(token) {
+    const dirCache = new Set();
+    async function ensureDir(dir) {
+      const parts = dir.split('/').filter(Boolean);
+      let cur = '';
+      for (const p of parts) {
+        cur += '/' + p;
+        if (dirCache.has(cur)) continue;
+        const r = await check(await fetchT(`${API}?path=${encodeURIComponent(cur)}`, { method: 'PUT', headers: hdr(token) }, 30000), 'mkdir');
+        if (!(r.ok || r.status === 409)) throw new Error(`mkdir ${cur}: HTTP ${r.status}`);
+        dirCache.add(cur);
+      }
     }
-    dirCache.add(dir);
+    async function uploadOne(path, blob) {
+      const full = path.startsWith('/') ? path : '/' + path;
+      await ensureDir(full.slice(0, full.lastIndexOf('/')));
+      const r = await check(await fetchT(`${API}/upload?path=${encodeURIComponent(full)}&overwrite=true`, { headers: hdr(token) }, 30000), 'upload-url');
+      if (!r.ok) throw new Error(`upload-url: HTTP ${r.status}`);
+      const { href, method } = await r.json();
+      // allow at least 60 s, or ~5 KB/s for big photos on a weak link
+      const u = await fetchT(href, { method: method || 'PUT', body: blob }, Math.max(60000, ((blob && blob.size) || 0) / 5));
+      if (!(u.ok || u.status === 201 || u.status === 202)) throw new Error(`put: HTTP ${u.status}`);
+    }
+    async function deleteOne(path) {
+      const full = path.startsWith('/') ? path : '/' + path;
+      const r = await check(await fetchT(`${API}?path=${encodeURIComponent(full)}&permanently=true`, { method: 'DELETE', headers: hdr(token) }, 30000), 'delete');
+      if (!(r.ok || r.status === 202 || r.status === 204 || r.status === 404)) throw new Error(`delete: HTTP ${r.status}`);
+    }
+    return { ensureDir, uploadOne, deleteOne };
   }
-  async function uploadOne(token, path, blob) {
-    const full = path.startsWith('/') ? path : '/' + path;
-    await ensureDir(token, full.slice(0, full.lastIndexOf('/')));
-    const r = await check(await fetchT(`${API}/upload?path=${encodeURIComponent(full)}&overwrite=true`, { headers: hdr(token) }, 30000), 'upload-url');
-    if (!r.ok) throw new Error(`upload-url: HTTP ${r.status}`);
-    const { href, method } = await r.json();
-    // allow at least 60 s, or ~5 KB/s for big photos on a weak link
-    const u = await fetchT(href, { method: method || 'PUT', body: blob }, Math.max(60000, ((blob && blob.size) || 0) / 5));
-    if (!(u.ok || u.status === 201 || u.status === 202)) throw new Error(`put: HTTP ${u.status}`);
-  }
-  async function deleteOne(token, path) {
-    const full = path.startsWith('/') ? path : '/' + path;
-    const r = await check(await fetchT(`${API}?path=${encodeURIComponent(full)}&permanently=true`, { method: 'DELETE', headers: hdr(token) }, 30000), 'delete');
-    if (!(r.ok || r.status === 202 || r.status === 204 || r.status === 404)) throw new Error(`delete: HTTP ${r.status}`);
-  }
-  async function uploadRetry(token, path, blob, op) {
+  async function uploadRetry(adapter, path, blob, op) {
     let err;
     for (let i = 0; i < 3; i++) {
-      try { return op === 'delete' ? await deleteOne(token, path) : await uploadOne(token, path, blob); }
+      try { return op === 'delete' ? await adapter.deleteOne(path) : await adapter.uploadOne(path, blob); }
       catch (e) {
         if (e && e.name === 'AuthError') throw e;
         err = e;
@@ -93,7 +94,7 @@
   /** Upload the outbox. Small data files (CSV/GPX) go first, then photos, oldest first.
    *  A failed file does not stop the queue: it stays in the outbox and the rest continue.
    *  Items re-queued while uploading (newer `updated`) are kept for the next run. */
-  async function processOutbox(db, token, onProgress) {
+  async function processOutbox(db, adapter, onProgress) {
     // order: data files, deletions, photo uploads; oldest first within a group
     const rank = (it) => (it.op === 'delete' ? 1 : /\.jpe?g$/i.test(it.path) ? 2 : 0);
     const items = (await getAll(db, 'outbox')).sort((a, b) =>
@@ -102,7 +103,7 @@
     for (let i = 0; i < items.length; i++) {
       const it = items[i];
       try {
-        await uploadRetry(token, it.path, it.blob, it.op);
+        await uploadRetry(adapter, it.path, it.blob, it.op);
         const cur = await get(db, 'outbox', it.path);
         if (cur && cur.updated === it.updated) await del(db, 'outbox', it.path);
         done++; streak = 0;
@@ -125,5 +126,5 @@
     return done;
   }
 
-  root.H32Sync = { openDb, getAll, get, put, del, count, getMeta, putMeta, processOutbox, AuthError };
+  root.H32Sync = { openDb, getAll, get, put, del, count, getMeta, putMeta, processOutbox, yandexAdapter, AuthError };
 })(typeof self !== 'undefined' ? self : window);

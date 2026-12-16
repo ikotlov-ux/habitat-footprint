@@ -1,14 +1,14 @@
-﻿/* NB: the origin ikotlov-ux.github.io is shared with Habitat 32 (khingan-field-app): delete only our own hf-shell-* caches. */
+/* NB: the origin ikotlov-ux.github.io is shared with Habitat 32 (khingan-field-app): delete only our own hf-shell-* caches. */
 /* Offline app-shell cache + tile cache + Background Sync upload for Habitat/Footprint. Bump CACHE on every release. */
-const CACHE = 'hf-shell-v45';
+const CACHE = 'hf-shell-v47';
 const TILES = 'fp-tiles';
 const SHELL = [
-  './', './index.html', './app.js', './i18n.js', './habitats.js', './sync-core.js', './measure.js', './manifest.webmanifest',
+  './', './index.html', './app.js', './i18n.js', './habitats.js', './sync-core.js', './baidu-core.js', './measure.js', './manifest.webmanifest',
   './icon.svg', './icon-192.png', './icon-512.png', './icon-180.png', './lab-logo.png',
   './vendor/ol.js', './vendor/ol.css', './vendor/jszip.min.js', './vendor/piexif.js', './vendor/qrcode.js',
   './card/footprint-card-5cm.png', './card/footprint-cards-A4.png'
 ];
-importScripts('./sync-core.js');
+importScripts('./sync-core.js', './baidu-core.js');
 
 self.addEventListener('install', (e) => {
   // cache:'reload' bypasses the HTTP cache so a new release never stores stale files
@@ -46,7 +46,7 @@ self.addEventListener('fetch', (e) => {
       return res;
     }))));
   }
-  // Everything else (Yandex Disk API etc.): default network handling.
+  // Everything else (cloud APIs etc.): default network handling.
 });
 
 // Background Sync: upload the outbox when connectivity returns, even if the page is closed (Chrome/Android).
@@ -55,11 +55,17 @@ self.addEventListener('sync', (e) => {
   e.waitUntil((async () => {
     const db = await H32Sync.openDb();
     if (!db.objectStoreNames.contains('outbox') || !db.objectStoreNames.contains('meta')) return;
-    const token = await H32Sync.getMeta(db, 'ytoken');
+    const cloud = (await H32Sync.getMeta(db, 'cloud')) === 'baidu' ? 'baidu' : 'yandex';
+    const token = await H32Sync.getMeta(db, cloud === 'baidu' ? 'btoken' : 'ytoken');
     if (!token) return;
+    const btokenExpires = cloud === 'baidu' ? Number(await H32Sync.getMeta(db, 'btoken_expires')) : 0;
+    if (cloud === 'baidu' && btokenExpires > 0 && Date.now() >= btokenExpires) return;
     if (!(await H32Sync.count(db, 'outbox'))) return;
+    const adapter = cloud === 'baidu'
+      ? H32Baidu.createAdapter(token, `${H32Baidu.APP_DIR}/IPEE/Habitat32`)
+      : H32Sync.yandexAdapter(token);
     try {
-      await H32Sync.processOutbox(db, token);
+      await H32Sync.processOutbox(db, adapter);
       const cs = await self.clients.matchAll({ type: 'window' });
       cs.forEach((c) => c.postMessage({ type: 'synced', at: Date.now() }));
     } catch (err) {

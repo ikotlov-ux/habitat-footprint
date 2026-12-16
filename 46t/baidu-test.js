@@ -3,6 +3,7 @@
 
   const APP_KEY_STORAGE = 'hf46t-baidu-app-key';
   const STATE_STORAGE = 'hf46t-baidu-oauth-state';
+  const STATE_TTL = 30 * 60 * 1000;
   const appKeyInput = document.getElementById('baiduAppKey');
   const result = document.getElementById('baiduResult');
   const authorizeButton = document.getElementById('baiduAuthorize');
@@ -26,8 +27,22 @@
     result.style.color = isError ? '#ff8a80' : '';
   }
 
+  function saveState(state) {
+    localStorage.setItem(STATE_STORAGE, JSON.stringify({ s: state, at: Date.now() }));
+  }
+  function takeState() {
+    try {
+      const raw = localStorage.getItem(STATE_STORAGE);
+      localStorage.removeItem(STATE_STORAGE);
+      if (!raw) return null;
+      const saved = JSON.parse(raw);
+      return saved && typeof saved.s === 'string' && Date.now() - saved.at <= STATE_TTL ? saved.s : null;
+    } catch (_) { return null; }
+  }
+  function clearState() { localStorage.removeItem(STATE_STORAGE); }
+
   function clearOAuthParameters() {
-    history.replaceState(null, '', location.pathname);
+    history.replaceState(null, '', location.pathname + location.search);
   }
 
   function handleCallback() {
@@ -40,7 +55,7 @@
 
     if (queryToken) {
       clearOAuthParameters();
-      sessionStorage.removeItem(STATE_STORAGE);
+      clearState();
       show('baidu_query_token', null, true);
       return;
     }
@@ -49,13 +64,12 @@
     fragment.forEach((value, key) => {
       if (!params.has(key)) params.set(key, value);
     });
-    const expectedState = sessionStorage.getItem(STATE_STORAGE);
+    const expectedState = takeState();
     const returnedState = params.get('state');
     const token = fragment.get('access_token');
     const error = params.get('error_description') || params.get('error');
     const expiresIn = Number(params.get('expires_in'));
     clearOAuthParameters();
-    sessionStorage.removeItem(STATE_STORAGE);
 
     if (!expectedState || returnedState !== expectedState) {
       show('baidu_state_error', null, true);
@@ -81,8 +95,8 @@
       const bytes = new Uint8Array(16);
       crypto.getRandomValues(bytes);
       const state = Array.from(bytes, (b) => b.toString(16).padStart(2, '0')).join('');
-      sessionStorage.setItem(APP_KEY_STORAGE, clientId);
-      sessionStorage.setItem(STATE_STORAGE, state);
+      localStorage.setItem(APP_KEY_STORAGE, clientId);
+      saveState(state);
 
       const redirectUri = location.origin + location.pathname;
       const authUrl = new URL('https://openapi.baidu.com/oauth/2.0/authorize');
@@ -94,20 +108,20 @@
       authUrl.searchParams.set('display', 'page');
       location.assign(authUrl.toString());
     } catch (e) {
-      sessionStorage.removeItem(STATE_STORAGE);
+      clearState();
       show('baidu_start_error', { error: e && e.message ? e.message : String(e) }, true);
     }
   }
 
   function clearTest() {
-    sessionStorage.removeItem(APP_KEY_STORAGE);
-    sessionStorage.removeItem(STATE_STORAGE);
+    localStorage.removeItem(APP_KEY_STORAGE);
+    clearState();
     appKeyInput.value = '';
     show('baidu_idle');
   }
 
   try {
-    appKeyInput.value = sessionStorage.getItem(APP_KEY_STORAGE) || '';
+    appKeyInput.value = localStorage.getItem(APP_KEY_STORAGE) || '';
     handleCallback();
   } catch (e) {
     show('baidu_start_error', { error: e && e.message ? e.message : String(e) }, true);

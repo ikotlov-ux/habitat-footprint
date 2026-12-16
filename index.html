@@ -177,9 +177,18 @@ details summary::before{content:'▸ ';color:var(--muted)}details[open] summary:
   <details id="syncDetails" style="text-align:left">
    <summary class="tiny" data-i18n="sync_title"></summary>
    <p class="tiny" data-i18n-html="sync_note"></p>
-   <label class="gap" data-i18n="token_lbl"></label>
-   <input id="ytoken" type="password" autocomplete="off" data-i18n-ph="token_ph">
-   <div class="row gap"><button id="tokenGet" class="btn" data-i18n="token_get"></button><button id="tokenSave" class="btn" data-i18n="save"></button></div>
+   <label class="gap" data-i18n="cloud_lbl"></label>
+   <select id="cloudProvider"><option value="yandex" data-i18n="cloud_yandex"></option><option value="baidu" data-i18n="cloud_baidu"></option></select>
+   <div id="yandexAuth">
+    <label class="gap" data-i18n="token_lbl"></label>
+    <input id="ytoken" type="password" autocomplete="off" data-i18n-ph="token_ph">
+    <div class="row gap"><button id="tokenGet" class="btn" data-i18n="token_get"></button><button id="tokenSave" class="btn" data-i18n="save"></button></div>
+   </div>
+   <div id="baiduAuth" class="hidden">
+    <p id="baiduTokenState" class="tiny" role="status"></p>
+    <button id="baiduLogin" class="btn primary gap" style="width:100%" data-i18n="baidu_login"></button>
+    <p class="tiny" data-i18n="baidu_help"></p>
+   </div>
    <button id="syncNow" class="btn blue gap" style="width:100%" data-i18n="sync_now"></button>
    <p class="tiny" data-i18n="token_help"></p>
    <label class="gap" data-i18n="tdt_lbl"></label>
@@ -231,6 +240,7 @@ details summary::before{content:'▸ ';color:var(--muted)}details[open] summary:
   <div id="popup" class="popup hidden"></div>
  </div>
  <div class="stats"><span id="observerLabel">—</span><span id="dateLabel">—</span></div>
+ <div id="syncStuck" class="banner hidden"><span data-i18n="sync_stuck"></span><button id="syncStuckZip" class="btn primary gap" style="width:100%" data-i18n="sync_stuck_zip"></button></div>
  <div class="stats"><span id="syncState" style="cursor:pointer">—</span><span id="tileState"></span></div>
 </div>
 
@@ -377,6 +387,6 @@ details summary::before{content:'▸ ';color:var(--muted)}details[open] summary:
 <div class="footer"><span data-i18n="footer"></span> · <a href="https://github.com/ikotlov-ux/habitat-footprint" data-i18n="source"></a></div>
 
 <div class="bar"><button id="share" class="btn primary" style="margin:0;padding:14px" data-i18n="share"></button></div>
-<script defer src="i18n.js"></script><script defer src="habitats.js"></script><script defer src="sync-core.js"></script><script defer src="measure.js"></script><script defer src="app.js"></script>
+<script defer src="i18n.js"></script><script defer src="habitats.js"></script><script defer src="sync-core.js"></script><script defer src="baidu-core.js"></script><script defer src="measure.js"></script><script defer src="app.js"></script>
 </body>
 </html>

@@ -1,0 +1,6 @@
+__pycache__/
+*.py[cod]
+
+# Local duplicate checkout and its editor workspace; not part of the PWA.
+/habitat-footprint/
+/habitat-footprint.code-workspace
