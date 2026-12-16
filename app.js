@@ -1,7 +1,7 @@
 /* Habitat/Footprint — field points, animal signs, track and photos (fork of Habitat 32).
  * OpenLayers map with offline tiles, geolocation, IndexedDB + OPFS storage, CSV/GPX/ZIP export,
  * Web Share, in-app camera with compass, level, contrast and track measurement (5 cm reference card),
- * automatic upload to Yandex Disk or Baidu Netdisk. UI languages: Russian / Chinese (i18n.js). Static, no build step. Requires HTTPS.
+ * automatic upload to Yandex Disk with optional Baidu Netdisk mirroring. UI languages: Russian / Chinese (i18n.js). Static, no build step. Requires HTTPS.
  */
 (function () {
   'use strict';
@@ -83,6 +83,11 @@
     return /[",\n\r;]/.test(s) ? '"' + s.replace(/"/g, '""') + '"' : s;
   }
   const num = (v, d) => (v == null || isNaN(v) ? '' : Number(v).toFixed(d));
+  const snowExternalId = (snow) => snow && snow.external_id != null ? String(snow.external_id) : '';
+  function snowRecord(metrics, externalId) {
+    const id = String(externalId == null ? '' : externalId).trim();
+    return Object.assign({ plan: metrics.plan.id, heights_cm: metrics.heights, masses_g: metrics.masses }, id ? { external_id: id } : {});
+  }
   function xmlEsc(s) { return String(s ?? '').replace(/[<>&"']/g, (c) => ({ '<': '&lt;', '>': '&gt;', '&': '&amp;', '"': '&quot;', "'": '&apos;' }[c])); }
   const esc = xmlEsc;
   function haversine(lat1, lon1, lat2, lon2) {
@@ -792,8 +797,8 @@
   window.addEventListener('online', () => prefetchTiles(true));
 
   // ---------- file builders (per day) ----------
-  const fileBase = (dk) => `${safeName(observer)}-${fileDate(dayDate(dk))}`;
-  const dayDir = (dk) => `${YD_ROOT}/${safeName(observer)}/${fileDate(dayDate(dk))}`;
+  const fileBase = (dk, obs = observer) => `${safeName(obs)}-${fileDate(dayDate(dk))}`;
+  const dayDir = (dk, obs = observer) => `${YD_ROOT}/${safeName(obs)}/${fileDate(dayDate(dk))}`;
   function countLabel(s) {
     if (s.count_min == null && s.count_max == null) return '';
     if (s.count_max == null || s.count_min === s.count_max) return String(s.count_min);
@@ -809,7 +814,7 @@
   }
   const signsSummary = (p, ru) => (p.signs || []).map((s) => signText(s, ru)).join('; ');
   function buildCsv(dd) {
-    const header = ['point_no', 'observer', 'date_local', 'time_local', 'datetime_utc', 'region_id', 'region_ru', 'category_id', 'category_ru', 'class_id', 'class_ru', 'class_zh', 'type_id', 'type_ru', 'type_zh', 'habitat_code', 'description', 'latitude', 'longitude', 'altitude_m', 'accuracy_m', 'coords_edited', 'edited_utc', 'n_photos', 'n_signs', 'signs_summary', 'has_snow', 'snow_plan', 'snow_height_mean_cm', 'snow_height_sd_cm', 'snow_mass_mean_g', 'snow_mass_sd_g', 'snow_density_mean_g_cm3', 'snow_density_sd_g_cm3', 'snow_swe_mean_mm', 'snow_swe_sd_mm'];
+    const header = ['point_no', 'observer', 'date_local', 'time_local', 'datetime_utc', 'region_id', 'region_ru', 'category_id', 'category_ru', 'class_id', 'class_ru', 'class_zh', 'type_id', 'type_ru', 'type_zh', 'habitat_code', 'description', 'latitude', 'longitude', 'altitude_m', 'accuracy_m', 'coords_edited', 'edited_utc', 'n_photos', 'n_signs', 'signs_summary', 'has_snow', 'snow_plan', 'snow_external_id', 'snow_height_mean_cm', 'snow_height_sd_cm', 'snow_mass_mean_g', 'snow_mass_sd_g', 'snow_density_mean_g_cm3', 'snow_density_sd_g_cm3', 'snow_swe_mean_mm', 'snow_swe_sd_mm'];
     const lines = [header.join(',')];
     for (const p of dd.points) {
       const snow = snowMetrics(p.snow);
@@ -818,7 +823,7 @@
         p.type_id ?? '', p.type_ru || '', p.type_zh || '', habitatCode(p), p.description,
         num(p.latitude, 7), num(p.longitude, 7), num(p.altitude_m, 1), num(p.accuracy_m, 1), p.coords_edited ? 1 : 0, p.edited_utc || '',
         dd.photos.filter((x) => x.point_id === p.id).length, (p.signs || []).length, signsSummary(p, true),
-        snow ? 1 : 0, snow ? snow.plan.id : '', snow ? num(snow.heightMean, 2) : '', snow ? num(snow.heightSd, 2) : '',
+        snow ? 1 : 0, snow ? snow.plan.id : '', snowExternalId(p.snow), snow ? num(snow.heightMean, 2) : '', snow ? num(snow.heightSd, 2) : '',
         snow ? num(snow.massMean, 2) : '', snow ? num(snow.massSd, 2) : '',
         snow ? num(snow.densityMean, 4) : '', snow ? num(snow.densitySd, 4) : '',
         snow ? num(snow.sweMean, 2) : '', snow ? num(snow.sweSd, 2) : ''
@@ -854,7 +859,7 @@
     return '\uFEFF' + lines.join('\r\n') + '\r\n';
   }
   function buildSnowCsv(dd) {
-    const header = ['point_no', 'observer', 'date_local', 'time_local', 'latitude', 'longitude']
+    const header = ['point_no', 'external_id', 'observer', 'date_local', 'time_local', 'latitude', 'longitude']
       .concat(Array.from({ length: SNOW_HEIGHT_COUNT }, (_, i) => `height_${i + 1}_cm`))
       .concat(Array.from({ length: SNOW_MASS_COUNT }, (_, i) => `mass_${i + 1}_g`))
       .concat(['height_mean_cm', 'height_sd_cm', 'mass_mean_g', 'mass_sd_g', 'density_mean_g_cm3', 'density_sd_g_cm3', 'swe_mean_mm', 'swe_sd_mm']);
@@ -863,7 +868,7 @@
       const snow = snowMetrics(p.snow);
       if (!snow) continue;
       lines.push([
-        p.point_no, p.observer, p.date_local, p.time_local, num(p.latitude, 7), num(p.longitude, 7),
+        p.point_no, snowExternalId(p.snow), p.observer, p.date_local, p.time_local, num(p.latitude, 7), num(p.longitude, 7),
         ...Array.from({ length: SNOW_HEIGHT_COUNT }, (_, i) => snow.heights[i] == null ? '' : num(snow.heights[i], 1)),
         ...Array.from({ length: SNOW_MASS_COUNT }, (_, i) => snow.masses[i] == null ? '' : num(snow.masses[i], 1)),
         num(snow.heightMean, 2), num(snow.heightSd, 2), num(snow.massMean, 2), num(snow.massSd, 2),
@@ -880,7 +885,7 @@
       if (p.altitude_m != null) s += `<ele>${p.altitude_m.toFixed(1)}</ele>`;
       s += `<time>${p.datetime_utc}</time><name>${esc(`${p.point_no} ${habitatCode(p)} ${p.type_ru || p.class_ru || p.class_en || ''}`.trim())}</name>`;
       const snow = snowMetrics(p.snow);
-      const snowDesc = snow ? `${t('snow_title')}: h ${num(snow.heightMean, 2)}±${num(snow.heightSd, 2)} cm; ρ ${num(snow.densityMean, 4)}±${num(snow.densitySd, 4)} g/cm³; SWE ${num(snow.sweMean, 2)}±${num(snow.sweSd, 2)} mm` : '';
+      const snowDesc = snow ? `${t('snow_title')}${snowExternalId(p.snow) ? ' ID ' + snowExternalId(p.snow) : ''}: h ${num(snow.heightMean, 2)}±${num(snow.heightSd, 2)} cm; ρ ${num(snow.densityMean, 4)}±${num(snow.densitySd, 4)} g/cm³; SWE ${num(snow.sweMean, 2)}±${num(snow.sweSd, 2)} mm` : '';
       const desc = [p.description, signsSummary(p, true), snowDesc].filter(Boolean).join(' | ');
       if (desc) s += `<desc>${esc(desc)}</desc>`;
       s += `</wpt>\n`;
@@ -904,7 +909,7 @@
     return s + `</gpx>\n`;
   }
   const dayFiles = (dd) => {
-    const b = fileBase(dd.day);
+    const b = fileBase(dd.day, dd.points[0] && dd.points[0].observer || dd.track[0] && dd.track[0].observer || dd.photos[0] && dd.photos[0].observer || observer);
     return [[`${b}.csv`, buildCsv(dd), 'text/csv'], [`${b}.gpx`, buildGpx(dd), 'application/gpx+xml'], [`${b}-photos.csv`, buildPhotosCsv(dd), 'text/csv'], [`${b}-animals.csv`, buildAnimalsCsv(dd), 'text/csv'], [`${b}-snow.csv`, buildSnowCsv(dd), 'text/csv']];
   };
   // OPFS mirror: debounced (the track grows every few seconds)
@@ -929,16 +934,26 @@
   }
 
   // ---------- cloud sync (Yandex Disk / Baidu Netdisk) ----------
-  let cloud = lsGet('cloud') === 'baidu' ? 'baidu' : 'yandex';
+  // Yandex is always the primary archive; Baidu is an optional second copy.
   let ytoken = lsGet('ytoken') || '';
   let btoken = '', btokenExpires = 0;
-  const cloudToken = () => cloud === 'baidu' ? btoken : ytoken;
-  const cloudLabel = () => cloud === 'baidu' ? t('cloud_baidu') : t('cloud_yandex');
+  const cloudLabel = (cloud) => t(cloud === 'baidu' ? 'cloud_baidu' : cloud === 'both' ? 'cloud_both' : 'cloud_yandex');
+  const baiduUsable = () => !!btoken && (!btokenExpires || Date.now() < btokenExpires);
   const dirtyDays = new Set();
   let dirtyTrack = false, debounceT = null, trackT = null, retryT = null, syncing = false, attempts = 0;
   let lastSync = null, lastError = null;
-  async function outboxPut(path, blob) { await S.put(db, 'outbox', { path, blob, updated: Date.now() }); }
-  async function outboxDelete(path) { await S.put(db, 'outbox', { path, op: 'delete', blob: null, updated: Date.now() }); }
+  async function outboxPut(path, blob) {
+    const previous = await S.get(db, 'outbox', path);
+    const targets = ['yandex'];
+    if (baiduUsable() || previous && previous.targets && previous.targets.includes('baidu')) targets.push('baidu');
+    await S.put(db, 'outbox', { path, blob, targets, sent: {}, updated: Date.now() });
+  }
+  async function outboxDelete(path) {
+    const previous = await S.get(db, 'outbox', path);
+    const targets = ['yandex'];
+    if (baiduUsable() || previous && previous.targets && previous.targets.includes('baidu')) targets.push('baidu');
+    await S.put(db, 'outbox', { path, op: 'delete', blob: null, targets, sent: {}, updated: Date.now() });
+  }
   async function outboxCount() { try { return await S.count(db, 'outbox'); } catch (_) { return 0; } }
   function queueAge(ts) {
     const mins = Math.max(0, Math.floor((Date.now() - ts) / 60000));
@@ -952,15 +967,15 @@
     const oldest = items.reduce((m, it) => Math.min(m, it.updated || Date.now()), Infinity);
     $('syncStuck').classList.toggle('hidden', !(items.length && Date.now() - oldest >= 6 * 3600000));
     const el = $('syncState');
-    if (!cloudToken()) { el.textContent = t('sync_none', { c: cloudLabel() }); return; }
+    if (!ytoken) { el.textContent = t('sync_none', { c: cloudLabel('yandex') }); return; }
     if (extra) { el.textContent = extra; return; }
     const n = items.length;
     if (lastError) el.textContent = lastError;
     else if (n) {
       const pending = t('sync_pending', { n, age: queueAge(oldest) });
       el.textContent = navigator.onLine ? pending : `${t('sync_wait_net')} · ${pending}`;
-    } else if (lastSync) el.textContent = t('sync_ok', { c: cloudLabel(), t: hm(lastSync) });
-    else el.textContent = t('sync_idle', { c: cloudLabel() });
+    } else if (lastSync) el.textContent = t('sync_ok', { c: cloudLabel(baiduUsable() ? 'both' : 'yandex'), t: hm(lastSync) });
+    else el.textContent = t('sync_idle', { c: cloudLabel(baiduUsable() ? 'both' : 'yandex') });
   }
   function markDirty(kind, dk) {
     if (kind === 'track') {
@@ -973,10 +988,37 @@
     }
     showSync();
   }
-  async function enqueueDayFiles(dd) {
-    if (!observer) return;
-    const dir = dayDir(dd.day);
+  async function enqueueDayFiles(dd, obs = observer) {
+    const dir = dayDir(dd.day, obs);
     for (const [n, txt, type] of dayFiles(dd)) await outboxPut(`${dir}/${n}`, new Blob([txt], { type }));
+  }
+  async function enqueueAllLocalData() {
+    // Files queued before Baidu login must acquire the second destination too.
+    const queued = await S.getAll(db, 'outbox');
+    for (const item of queued) {
+      const targets = Array.from(new Set((item.targets || ['yandex']).concat(['baidu'])));
+      await S.put(db, 'outbox', Object.assign({}, item, { targets }));
+    }
+    const keys = new Set();
+    for (const store of ['points', 'track', 'photos']) {
+      const rows = await S.getAll(db, store);
+      for (const row of rows) {
+        const key = `${row.observer}|${row.date_local}`;
+        if (!keys.has(key)) {
+          keys.add(key);
+          const dd = emptyDay(row.date_local);
+          [dd.points, dd.track, dd.photos] = await Promise.all([
+            dbGetDay('points', row.observer, row.date_local),
+            dbGetDay('track', row.observer, row.date_local),
+            dbGetDay('photos', row.observer, row.date_local)
+          ]);
+          await enqueueDayFiles(dd, row.observer);
+          for (const ph of dd.photos) await outboxPut(`${dayDir(dd.day, row.observer)}/photos/${ph.filename}`, ph.blob);
+        }
+      }
+    }
+    registerBgSync(); runSync();
+    return keys.size;
   }
   async function flushAndSync() {
     if (dirtyTrack) dirtyDays.add(T.day);
@@ -994,31 +1036,33 @@
     navigator.serviceWorker.ready.then((reg) => { if (reg.sync) return reg.sync.register('hf-upload'); }).catch(() => {});
   }
   async function runSync() {
-    if (syncing || !cloudToken() || !db) { showSync(); return; }
-    if (cloud === 'baidu' && btokenExpires && Date.now() >= btokenExpires) { lastError = t('baidu_expired'); showSync(); return; }
+    if (syncing || !ytoken || !db) { showSync(); return; }
+    if (!btoken) {
+      btoken = (await getMeta('btoken')) || '';
+      btokenExpires = (await getMeta('btoken_expires')) || 0;
+      showCloudSettings();
+    }
     if (!navigator.onLine) { showSync(); return; }
     if (!(await outboxCount())) { showSync(); return; }
     syncing = true; lastError = null;
     try {
-      const adapter = cloud === 'baidu'
-        ? H32Baidu.createAdapter(btoken, `${H32Baidu.APP_DIR}/${YD_ROOT}`)
-        : S.yandexAdapter(ytoken);
-      await S.processOutbox(db, adapter, (a, b) => showSync(t('sync_uploading', { c: cloudLabel(), a, b })));
+      const adapters = [S.yandexAdapter(ytoken)];
+      if (baiduUsable()) adapters.push(H32Baidu.createAdapter(btoken, `${H32Baidu.APP_DIR}/${YD_ROOT}`));
+      await S.processOutbox(db, adapters, (a, b) => showSync(t('sync_uploading', { c: cloudLabel(baiduUsable() ? 'both' : 'yandex'), a, b })));
       lastSync = Date.now(); attempts = 0;
       if (retryT) { clearTimeout(retryT); retryT = null; }
     } catch (e) {
-      const isAuth = e && e.name === 'AuthError';
+      const authClouds = e && e.authClouds || [];
+      const isAuth = authClouds.length > 0;
       if (e && e.uploaded) { attempts = 0; lastSync = Date.now(); }
       const m = SYNC_BACKOFF_MIN[Math.min(attempts, SYNC_BACKOFF_MIN.length - 1)];
       attempts++;
-      lastError = isAuth ? t(cloud === 'baidu' ? 'baidu_auth' : 'sync_auth') : t('sync_err', { c: cloudLabel(), e: (e && e.message) || e, m });
-      if (!isAuth) { clearTimeout(retryT); retryT = setTimeout(() => { retryT = null; runSync(); }, m * 60000); }
+      const cloud = authClouds.includes('baidu') && !authClouds.includes('yandex') ? 'baidu' : 'yandex';
+      lastError = isAuth ? t(cloud === 'baidu' ? 'baidu_auth' : 'sync_auth') : t('sync_err', { c: cloudLabel(baiduUsable() ? 'both' : 'yandex'), e: (e && e.message) || e, m });
+      if (!authClouds.includes('baidu') && !(btoken && btokenExpires && Date.now() >= btokenExpires)) { clearTimeout(retryT); retryT = setTimeout(() => { retryT = null; runSync(); }, m * 60000); }
     } finally { syncing = false; showSync(); }
   }
   function showCloudSettings() {
-    $('cloudProvider').value = cloud;
-    $('yandexAuth').classList.toggle('hidden', cloud !== 'yandex');
-    $('baiduAuth').classList.toggle('hidden', cloud !== 'baidu');
     if (btoken) {
       const days = Math.max(0, Math.ceil((btokenExpires - Date.now()) / 86400000));
       $('baiduTokenState').textContent = t(btokenExpires && btokenExpires <= Date.now() ? 'baidu_expired' : 'baidu_valid', { d: days });
@@ -1026,17 +1070,16 @@
   }
   async function initSync() {
     const query = new URLSearchParams(location.search);
-    if (query.has('yt')) { cloud = 'yandex'; lsSet('cloud', cloud); }
-    if (query.get('cloud') === 'baidu') { cloud = 'baidu'; lsSet('cloud', cloud); }
     const mk = (location.search + location.hash).match(/[?&#]tk=([^&#]+)/);
     if (mk) { tdtKey = decodeURIComponent(mk[1]); lsSet('tdtkey', tdtKey); refreshTdtSources(); }
-    if (cloud === 'baidu') {
+    let baiduLoggedIn = false;
+    if (query.get('cloud') === 'baidu') {
       try {
         const auth = H32Baidu.readCallback();
         if (auth) {
           btoken = auth.token; btokenExpires = auth.expiresAt;
           await putMeta('btoken', btoken); await putMeta('btoken_expires', btokenExpires);
-          await putMeta('cloud', cloud);
+          baiduLoggedIn = true;
           setStatus(t('baidu_login_ok'));
         }
       } catch (e) {
@@ -1060,19 +1103,15 @@
     if (!ytoken) ytoken = (await getMeta('ytoken')) || '';
     if (ytoken) await putMeta('ytoken', ytoken);
     if (!btoken) { btoken = (await getMeta('btoken')) || ''; btokenExpires = (await getMeta('btoken_expires')) || 0; }
-    cloud = query.has('yt') ? 'yandex' : query.get('cloud') === 'baidu' ? 'baidu' : ((await getMeta('cloud')) || cloud);
-    if (!['yandex', 'baidu'].includes(cloud)) cloud = 'yandex';
-    lsSet('cloud', cloud); await putMeta('cloud', cloud);
+    await putMeta('cloud', 'dual');
     lastSync = await getMeta('lastSync');
     $('ytoken').value = ytoken;
     showCloudSettings(); showSync();
+    if (baiduLoggedIn) {
+      const days = await enqueueAllLocalData();
+      if (days) setStatus(t('baidu_backfill', { n: days }));
+    }
   }
-  $('cloudProvider').addEventListener('change', async () => {
-    cloud = $('cloudProvider').value === 'baidu' ? 'baidu' : 'yandex';
-    lsSet('cloud', cloud); await putMeta('cloud', cloud);
-    lastError = null; attempts = 0;
-    showCloudSettings(); showSync(); runSync();
-  });
   $('baiduLogin').addEventListener('click', () => {
     try { location.assign(H32Baidu.authorizeUrl(location.origin + location.pathname + '?cloud=baidu')); }
     catch (e) { $('baiduTokenState').textContent = t('baidu_login_error', { e: e.message }); }
@@ -1102,13 +1141,12 @@
   });
   async function showQr() {
     const q = [];
-    if (cloud === 'baidu') q.push('cloud=baidu');
-    else if (ytoken) q.push('yt=' + encodeURIComponent(ytoken));
+    if (ytoken) q.push('yt=' + encodeURIComponent(ytoken));
     if (tdtKey) q.push('tk=' + encodeURIComponent(tdtKey));
     const url = `${location.origin}${location.pathname}${q.length ? '?' + q.join('&') : ''}`;
     qrUrl = url;
-    $('qrLink').textContent = cloud === 'yandex' && ytoken ? url.replace(/yt=.{6}[^&]*/, (m) => m.slice(0, 9) + '…') : url;
-    $('syncDetails').open = !cloudToken();
+    $('qrLink').textContent = ytoken ? url.replace(/yt=.{6}[^&]*/, (m) => m.slice(0, 9) + '…') : url;
+    $('syncDetails').open = !ytoken;
     $('qrModal').classList.remove('hidden');
     try {
       await loadScript('vendor/qrcode.js');
@@ -1125,7 +1163,7 @@
     await putMeta('ytoken', ytoken);
     lastError = null; attempts = 0;
     setStatus(t('token_saved'));
-    if (cloudToken() && observer) { dirtyDays.add(T.day); flushAndSync(); } else showSync();
+    if (ytoken && observer) { dirtyDays.add(T.day); flushAndSync(); } else showSync();
   });
   $('syncNow').addEventListener('click', async () => { if (observer) { dirtyDays.add(T.day); if (V !== T) dirtyDays.add(V.day); await flushAndSync(); } });
   $('syncStuckZip').addEventListener('click', () => $('share').click());
@@ -1367,7 +1405,7 @@
       }, habFields(region, habitatByValue(region, habValue)), {
         description: $('note').value.trim(),
         latitude: c.latitude, longitude: c.longitude, altitude_m: c.altitude == null ? null : c.altitude, accuracy_m: c.accuracy == null ? null : c.accuracy,
-        signs: draftSigns.slice(), snow: snowInput.metrics ? { plan: snowInput.metrics.plan.id, heights_cm: snowInput.metrics.heights, masses_g: snowInput.metrics.masses } : null, photo_next: 1
+        signs: draftSigns.slice(), snow: snowInput.metrics ? snowRecord(snowInput.metrics, $('snowDraftExternalId').value) : null, photo_next: 1
       });
       p.point_no = await nextPointNo(T.day);
       p.id = await dbAdd('points', p);
@@ -1378,7 +1416,7 @@
       mirrorFiles(true);
       markDirty('data', T.day);
       vibrate(60);
-      $('note').value = ''; draftSigns = []; renderDraftSigns();
+      $('note').value = ''; $('snowDraftExternalId').value = ''; draftSigns = []; renderDraftSigns();
       draftSnowHeights = Array(SNOW_HEIGHT_COUNT).fill(''); draftSnowMasses = Array(SNOW_MASS_COUNT).fill(''); draftSnowPlan = '4-1'; renderDraftSnow();
       setStatus(t('saved_point', { id: p.point_no, code: habitatCode(p), t: p.time_local, acc: Math.round(p.accuracy_m || 0) }) + (p.signs.length ? ` · 🐾 ${p.signs.length}` : ''));
       statusHold = Date.now() + 6000;
@@ -1559,6 +1597,7 @@
       snowPlan: snowPlan(p.snow).id,
       snowHeights: Array.from({ length: SNOW_HEIGHT_COUNT }, (_, i) => p.snow && p.snow.heights_cm[i] != null ? String(p.snow.heights_cm[i]) : ''),
       snowMasses: Array.from({ length: SNOW_MASS_COUNT }, (_, i) => p.snow && p.snow.masses_g[i] != null ? String(p.snow.masses_g[i]) : ''),
+      snowExternalId: snowExternalId(p.snow),
       del: new Set(), dirty: false
     };
     $('editOv').classList.remove('hidden');
@@ -1588,6 +1627,7 @@
     $('edSignsN').textContent = ed.signs.length;
     renderSignList($('edSigns'), ed.signs, () => { edDirty(); renderEdit(); });
     $('edSnowPlan').value = ed.snowPlan;
+    $('edSnowExternalId').value = ed.snowExternalId;
     $('edSnowFields').innerHTML = snowFieldsHtml(ed.snowHeights, ed.snowMasses, ed.snowPlan);
     updateSnowSummary('edSnowFields', 'edSnowSummary', 'edSnowCount');
     $('edSave').disabled = !ed.dirty;
@@ -1595,6 +1635,7 @@
   $('edRegion').addEventListener('change', () => { ed.d.region = $('edRegion').value; if (!habitatByValue(ed.d.region, ed.d.hab)) ed.d.hab = ''; edDirty(); renderEdit(); });
   $('edHab').addEventListener('click', () => openHabPicker(ed.d.region, ed.d.hab, (v) => { ed.d.hab = v; ed.habChanged = true; edDirty(); renderEdit(); }));
   $('edDesc').addEventListener('input', () => { ed.d.desc = $('edDesc').value; edDirty(); });
+  $('edSnowExternalId').addEventListener('input', () => { ed.snowExternalId = $('edSnowExternalId').value; edDirty(); });
   $('edSnowFields').addEventListener('input', () => {
     const values = snowFieldValues($('edSnowFields'));
     values.heights.forEach((v, i) => { ed.snowHeights[i] = v; });
@@ -1635,7 +1676,7 @@
     }
     if (d.region !== (p.region_id || '') || ed.habChanged) Object.assign(p, habFields(d.region, habitatByValue(d.region, d.hab)));
     p.description = d.desc.trim();
-    p.snow = snowInput.metrics ? { plan: snowInput.metrics.plan.id, heights_cm: snowInput.metrics.heights, masses_g: snowInput.metrics.masses } : null;
+    p.snow = snowInput.metrics ? snowRecord(snowInput.metrics, $('edSnowExternalId').value) : null;
     if (d.moved) {
       if (!p.coords_edited) { p.orig_latitude = p.latitude; p.orig_longitude = p.longitude; }
       p.latitude = d.lat; p.longitude = d.lon;
@@ -2319,5 +2360,5 @@
     idle(() => refreshHabitatDb(true), 5000);
     setInterval(() => refreshHabitatDb(false), 30 * 60000);
   })();
-  window.__hf = { get T() { return T; }, get V() { return V; }, cam, HM, openReview, viewOf, composeFinal }; // test hook
+  window.__hf = { get T() { return T; }, get V() { return V; }, cam, HM, openReview, viewOf, composeFinal, enqueueAllLocalData }; // test hook
 })();

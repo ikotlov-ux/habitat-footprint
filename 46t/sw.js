@@ -1,5 +1,5 @@
 /* Isolated test build: keep storage and caches separate from production and Habitat 32. */
-const CACHE = 'hf46t-shell-v3';
+const CACHE = 'hf46t-shell-v4';
 const TILES = 'fp-tiles-46t';
 const SHELL = [
   './', './index.html', './app.js', './baidu-test.js', './i18n.js', './habitats.js', './sync-core.js', './measure.js', './manifest.webmanifest',

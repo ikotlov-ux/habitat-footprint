@@ -177,14 +177,14 @@ details summary::before{content:'▸ ';color:var(--muted)}details[open] summary:
   <details id="syncDetails" style="text-align:left">
    <summary class="tiny" data-i18n="sync_title"></summary>
    <p class="tiny" data-i18n-html="sync_note"></p>
-   <label class="gap" data-i18n="cloud_lbl"></label>
-   <select id="cloudProvider"><option value="yandex" data-i18n="cloud_yandex"></option><option value="baidu" data-i18n="cloud_baidu"></option></select>
+   <h3 class="gap" data-i18n="cloud_yandex"></h3>
    <div id="yandexAuth">
     <label class="gap" data-i18n="token_lbl"></label>
     <input id="ytoken" type="password" autocomplete="off" data-i18n-ph="token_ph">
     <div class="row gap"><button id="tokenGet" class="btn" data-i18n="token_get"></button><button id="tokenSave" class="btn" data-i18n="save"></button></div>
    </div>
-   <div id="baiduAuth" class="hidden">
+   <div id="baiduAuth">
+    <h3 class="gap" data-i18n="baidu_copy_title"></h3>
     <p id="baiduTokenState" class="tiny" role="status"></p>
     <button id="baiduLogin" class="btn primary gap" style="width:100%" data-i18n="baidu_login"></button>
     <p class="tiny" data-i18n="baidu_help"></p>
@@ -259,7 +259,7 @@ details summary::before{content:'▸ ';color:var(--muted)}details[open] summary:
  <details id="habInfo" class="hidden gap"><summary class="tiny" data-i18n="hab_info"></summary><div id="habInfoText" class="tiny"></div></details>
  <label class="gap" data-i18n="desc_lbl"></label><input id="note" data-i18n-ph="desc_ph">
  <details id="signsBox" class="signs"><summary>🐾 <span data-i18n="signs_title"></span> (<span id="signsN">0</span>)</summary><div id="signsList"></div></details>
- <details id="snowBox" class="signs"><summary>❄️ <span data-i18n="snow_title"></span> (<span id="snowDraftCount">0/4 · 0/1</span>)</summary><div class="snow-fields"><label data-i18n="snow_plan"></label><select id="snowDraftPlan"><option value="4-1" data-i18n="snow_plan_4"></option><option value="8-2" data-i18n="snow_plan_8"></option><option value="10-3" data-i18n="snow_plan_10"></option></select></div><div id="snowDraftFields" class="snow-fields"></div><div id="snowDraftSummary" class="snow-summary"></div></details>
+ <details id="snowBox" class="signs"><summary>❄️ <span data-i18n="snow_title"></span> (<span id="snowDraftCount">0/4 · 0/1</span>)</summary><div class="snow-fields"><label data-i18n="snow_plan"></label><select id="snowDraftPlan"><option value="4-1" data-i18n="snow_plan_4"></option><option value="8-2" data-i18n="snow_plan_8"></option><option value="10-3" data-i18n="snow_plan_10"></option></select><label class="gap" for="snowDraftExternalId" data-i18n="snow_external_id"></label><input id="snowDraftExternalId" type="text" autocomplete="off" maxlength="120" data-i18n-ph="snow_external_ph"></div><div id="snowDraftFields" class="snow-fields"></div><div id="snowDraftSummary" class="snow-summary"></div></details>
 </div>
 
 <div class="card">
@@ -312,7 +312,7 @@ details summary::before{content:'▸ ';color:var(--muted)}details[open] summary:
   <div id="edPhotos" class="thumbs"></div>
   <div class="btnrow"><button id="edPhAdd" class="btn" type="button" data-i18n="ph_add"></button><button id="edPhDelLast" class="btn" type="button" data-i18n="ph_del_last"></button><button id="edPhDelAll" class="btn" type="button" data-i18n="ph_del_all"></button></div>
   <details class="signs" open><summary>🐾 <span data-i18n="signs_title"></span> (<span id="edSignsN">0</span>)</summary><div id="edSigns"></div></details>
-  <details id="edSnowBox" class="signs"><summary>❄️ <span data-i18n="snow_title"></span> (<span id="edSnowCount">0/4 · 0/1</span>)</summary><div class="snow-fields"><label data-i18n="snow_plan"></label><select id="edSnowPlan"><option value="4-1" data-i18n="snow_plan_4"></option><option value="8-2" data-i18n="snow_plan_8"></option><option value="10-3" data-i18n="snow_plan_10"></option></select></div><div id="edSnowFields" class="snow-fields"></div><div id="edSnowSummary" class="snow-summary"></div></details>
+  <details id="edSnowBox" class="signs"><summary>❄️ <span data-i18n="snow_title"></span> (<span id="edSnowCount">0/4 · 0/1</span>)</summary><div class="snow-fields"><label data-i18n="snow_plan"></label><select id="edSnowPlan"><option value="4-1" data-i18n="snow_plan_4"></option><option value="8-2" data-i18n="snow_plan_8"></option><option value="10-3" data-i18n="snow_plan_10"></option></select><label class="gap" for="edSnowExternalId" data-i18n="snow_external_id"></label><input id="edSnowExternalId" type="text" autocomplete="off" maxlength="120" data-i18n-ph="snow_external_ph"></div><div id="edSnowFields" class="snow-fields"></div><div id="edSnowSummary" class="snow-summary"></div></details>
   <button id="edDelete" class="btn red gap" type="button" style="width:100%" data-i18n="pt_delete"></button>
   <p class="tiny" data-i18n="edit_note"></p>
  </div>

@@ -84,6 +84,11 @@
     return /[",\n\r;]/.test(s) ? '"' + s.replace(/"/g, '""') + '"' : s;
   }
   const num = (v, d) => (v == null || isNaN(v) ? '' : Number(v).toFixed(d));
+  const snowExternalId = (snow) => snow && snow.external_id != null ? String(snow.external_id) : '';
+  function snowRecord(metrics, externalId) {
+    const id = String(externalId == null ? '' : externalId).trim();
+    return Object.assign({ plan: metrics.plan.id, heights_cm: metrics.heights, masses_g: metrics.masses }, id ? { external_id: id } : {});
+  }
   function xmlEsc(s) { return String(s ?? '').replace(/[<>&"']/g, (c) => ({ '<': '&lt;', '>': '&gt;', '&': '&amp;', '"': '&quot;', "'": '&apos;' }[c])); }
   const esc = xmlEsc;
   function haversine(lat1, lon1, lat2, lon2) {
@@ -811,7 +816,7 @@
   }
   const signsSummary = (p, ru) => (p.signs || []).map((s) => signText(s, ru)).join('; ');
   function buildCsv(dd) {
-    const header = ['point_no', 'observer', 'date_local', 'time_local', 'datetime_utc', 'region_id', 'region_ru', 'category_id', 'category_ru', 'class_id', 'class_ru', 'class_zh', 'type_id', 'type_ru', 'type_zh', 'habitat_code', 'description', 'latitude', 'longitude', 'altitude_m', 'accuracy_m', 'coords_edited', 'edited_utc', 'n_photos', 'n_signs', 'signs_summary', 'has_snow', 'snow_plan', 'snow_height_mean_cm', 'snow_height_sd_cm', 'snow_mass_mean_g', 'snow_mass_sd_g', 'snow_density_mean_g_cm3', 'snow_density_sd_g_cm3', 'snow_swe_mean_mm', 'snow_swe_sd_mm'];
+    const header = ['point_no', 'observer', 'date_local', 'time_local', 'datetime_utc', 'region_id', 'region_ru', 'category_id', 'category_ru', 'class_id', 'class_ru', 'class_zh', 'type_id', 'type_ru', 'type_zh', 'habitat_code', 'description', 'latitude', 'longitude', 'altitude_m', 'accuracy_m', 'coords_edited', 'edited_utc', 'n_photos', 'n_signs', 'signs_summary', 'has_snow', 'snow_plan', 'snow_external_id', 'snow_height_mean_cm', 'snow_height_sd_cm', 'snow_mass_mean_g', 'snow_mass_sd_g', 'snow_density_mean_g_cm3', 'snow_density_sd_g_cm3', 'snow_swe_mean_mm', 'snow_swe_sd_mm'];
     const lines = [header.join(',')];
     for (const p of dd.points) {
       const snow = snowMetrics(p.snow);
@@ -820,7 +825,7 @@
         p.type_id ?? '', p.type_ru || '', p.type_zh || '', habitatCode(p), p.description,
         num(p.latitude, 7), num(p.longitude, 7), num(p.altitude_m, 1), num(p.accuracy_m, 1), p.coords_edited ? 1 : 0, p.edited_utc || '',
         dd.photos.filter((x) => x.point_id === p.id).length, (p.signs || []).length, signsSummary(p, true),
-        snow ? 1 : 0, snow ? snow.plan.id : '', snow ? num(snow.heightMean, 2) : '', snow ? num(snow.heightSd, 2) : '',
+        snow ? 1 : 0, snow ? snow.plan.id : '', snowExternalId(p.snow), snow ? num(snow.heightMean, 2) : '', snow ? num(snow.heightSd, 2) : '',
         snow ? num(snow.massMean, 2) : '', snow ? num(snow.massSd, 2) : '',
         snow ? num(snow.densityMean, 4) : '', snow ? num(snow.densitySd, 4) : '',
         snow ? num(snow.sweMean, 2) : '', snow ? num(snow.sweSd, 2) : ''
@@ -856,7 +861,7 @@
     return '\uFEFF' + lines.join('\r\n') + '\r\n';
   }
   function buildSnowCsv(dd) {
-    const header = ['point_no', 'observer', 'date_local', 'time_local', 'latitude', 'longitude']
+    const header = ['point_no', 'external_id', 'observer', 'date_local', 'time_local', 'latitude', 'longitude']
       .concat(Array.from({ length: SNOW_HEIGHT_COUNT }, (_, i) => `height_${i + 1}_cm`))
       .concat(Array.from({ length: SNOW_MASS_COUNT }, (_, i) => `mass_${i + 1}_g`))
       .concat(['height_mean_cm', 'height_sd_cm', 'mass_mean_g', 'mass_sd_g', 'density_mean_g_cm3', 'density_sd_g_cm3', 'swe_mean_mm', 'swe_sd_mm']);
@@ -865,7 +870,7 @@
       const snow = snowMetrics(p.snow);
       if (!snow) continue;
       lines.push([
-        p.point_no, p.observer, p.date_local, p.time_local, num(p.latitude, 7), num(p.longitude, 7),
+        p.point_no, snowExternalId(p.snow), p.observer, p.date_local, p.time_local, num(p.latitude, 7), num(p.longitude, 7),
         ...Array.from({ length: SNOW_HEIGHT_COUNT }, (_, i) => snow.heights[i] == null ? '' : num(snow.heights[i], 1)),
         ...Array.from({ length: SNOW_MASS_COUNT }, (_, i) => snow.masses[i] == null ? '' : num(snow.masses[i], 1)),
         num(snow.heightMean, 2), num(snow.heightSd, 2), num(snow.massMean, 2), num(snow.massSd, 2),
@@ -882,7 +887,7 @@
       if (p.altitude_m != null) s += `<ele>${p.altitude_m.toFixed(1)}</ele>`;
       s += `<time>${p.datetime_utc}</time><name>${esc(`${p.point_no} ${habitatCode(p)} ${p.type_ru || p.class_ru || p.class_en || ''}`.trim())}</name>`;
       const snow = snowMetrics(p.snow);
-      const snowDesc = snow ? `${t('snow_title')}: h ${num(snow.heightMean, 2)}±${num(snow.heightSd, 2)} cm; ρ ${num(snow.densityMean, 4)}±${num(snow.densitySd, 4)} g/cm³; SWE ${num(snow.sweMean, 2)}±${num(snow.sweSd, 2)} mm` : '';
+      const snowDesc = snow ? `${t('snow_title')}${snowExternalId(p.snow) ? ' ID ' + snowExternalId(p.snow) : ''}: h ${num(snow.heightMean, 2)}±${num(snow.heightSd, 2)} cm; ρ ${num(snow.densityMean, 4)}±${num(snow.densitySd, 4)} g/cm³; SWE ${num(snow.sweMean, 2)}±${num(snow.sweSd, 2)} mm` : '';
       const desc = [p.description, signsSummary(p, true), snowDesc].filter(Boolean).join(' | ');
       if (desc) s += `<desc>${esc(desc)}</desc>`;
       s += `</wpt>\n`;
@@ -1302,7 +1307,7 @@
       }, habFields(region, habitatByValue(region, habValue)), {
         description: $('note').value.trim(),
         latitude: c.latitude, longitude: c.longitude, altitude_m: c.altitude == null ? null : c.altitude, accuracy_m: c.accuracy == null ? null : c.accuracy,
-        signs: draftSigns.slice(), snow: snowInput.metrics ? { plan: snowInput.metrics.plan.id, heights_cm: snowInput.metrics.heights, masses_g: snowInput.metrics.masses } : null, photo_next: 1
+        signs: draftSigns.slice(), snow: snowInput.metrics ? snowRecord(snowInput.metrics, $('snowDraftExternalId').value) : null, photo_next: 1
       });
       p.point_no = await nextPointNo(T.day);
       p.id = await dbAdd('points', p);
@@ -1313,7 +1318,7 @@
       mirrorFiles(true);
       markDirty('data', T.day);
       vibrate(60);
-      $('note').value = ''; draftSigns = []; renderDraftSigns();
+      $('note').value = ''; $('snowDraftExternalId').value = ''; draftSigns = []; renderDraftSigns();
       draftSnowHeights = Array(SNOW_HEIGHT_COUNT).fill(''); draftSnowMasses = Array(SNOW_MASS_COUNT).fill(''); draftSnowPlan = '4-1'; renderDraftSnow();
       setStatus(t('saved_point', { id: p.point_no, code: habitatCode(p), t: p.time_local, acc: Math.round(p.accuracy_m || 0) }) + (p.signs.length ? ` · 🐾 ${p.signs.length}` : ''));
       statusHold = Date.now() + 6000;
@@ -1494,6 +1499,7 @@
       snowPlan: snowPlan(p.snow).id,
       snowHeights: Array.from({ length: SNOW_HEIGHT_COUNT }, (_, i) => p.snow && p.snow.heights_cm[i] != null ? String(p.snow.heights_cm[i]) : ''),
       snowMasses: Array.from({ length: SNOW_MASS_COUNT }, (_, i) => p.snow && p.snow.masses_g[i] != null ? String(p.snow.masses_g[i]) : ''),
+      snowExternalId: snowExternalId(p.snow),
       del: new Set(), dirty: false
     };
     $('editOv').classList.remove('hidden');
@@ -1523,6 +1529,7 @@
     $('edSignsN').textContent = ed.signs.length;
     renderSignList($('edSigns'), ed.signs, () => { edDirty(); renderEdit(); });
     $('edSnowPlan').value = ed.snowPlan;
+    $('edSnowExternalId').value = ed.snowExternalId;
     $('edSnowFields').innerHTML = snowFieldsHtml(ed.snowHeights, ed.snowMasses, ed.snowPlan);
     updateSnowSummary('edSnowFields', 'edSnowSummary', 'edSnowCount');
     $('edSave').disabled = !ed.dirty;
@@ -1530,6 +1537,7 @@
   $('edRegion').addEventListener('change', () => { ed.d.region = $('edRegion').value; if (!habitatByValue(ed.d.region, ed.d.hab)) ed.d.hab = ''; edDirty(); renderEdit(); });
   $('edHab').addEventListener('click', () => openHabPicker(ed.d.region, ed.d.hab, (v) => { ed.d.hab = v; ed.habChanged = true; edDirty(); renderEdit(); }));
   $('edDesc').addEventListener('input', () => { ed.d.desc = $('edDesc').value; edDirty(); });
+  $('edSnowExternalId').addEventListener('input', () => { ed.snowExternalId = $('edSnowExternalId').value; edDirty(); });
   $('edSnowFields').addEventListener('input', () => {
     const values = snowFieldValues($('edSnowFields'));
     values.heights.forEach((v, i) => { ed.snowHeights[i] = v; });
@@ -1570,7 +1578,7 @@
     }
     if (d.region !== (p.region_id || '') || ed.habChanged) Object.assign(p, habFields(d.region, habitatByValue(d.region, d.hab)));
     p.description = d.desc.trim();
-    p.snow = snowInput.metrics ? { plan: snowInput.metrics.plan.id, heights_cm: snowInput.metrics.heights, masses_g: snowInput.metrics.masses } : null;
+    p.snow = snowInput.metrics ? snowRecord(snowInput.metrics, $('edSnowExternalId').value) : null;
     if (d.moved) {
       if (!p.coords_edited) { p.orig_latitude = p.latitude; p.orig_longitude = p.longitude; }
       p.latitude = d.lat; p.longitude = d.lon;

@@ -1,6 +1,6 @@
 /* NB: the origin ikotlov-ux.github.io is shared with Habitat 32 (khingan-field-app): delete only our own hf-shell-* caches. */
 /* Offline app-shell cache + tile cache + Background Sync upload for Habitat/Footprint. Bump CACHE on every release. */
-const CACHE = 'hf-shell-v47';
+const CACHE = 'hf-shell-v47-r3';
 const TILES = 'fp-tiles';
 const SHELL = [
   './', './index.html', './app.js', './i18n.js', './habitats.js', './sync-core.js', './baidu-core.js', './measure.js', './manifest.webmanifest',
@@ -55,21 +55,21 @@ self.addEventListener('sync', (e) => {
   e.waitUntil((async () => {
     const db = await H32Sync.openDb();
     if (!db.objectStoreNames.contains('outbox') || !db.objectStoreNames.contains('meta')) return;
-    const cloud = (await H32Sync.getMeta(db, 'cloud')) === 'baidu' ? 'baidu' : 'yandex';
-    const token = await H32Sync.getMeta(db, cloud === 'baidu' ? 'btoken' : 'ytoken');
+    const token = await H32Sync.getMeta(db, 'ytoken');
+    const btoken = await H32Sync.getMeta(db, 'btoken');
     if (!token) return;
-    const btokenExpires = cloud === 'baidu' ? Number(await H32Sync.getMeta(db, 'btoken_expires')) : 0;
-    if (cloud === 'baidu' && btokenExpires > 0 && Date.now() >= btokenExpires) return;
+    const btokenExpires = Number(await H32Sync.getMeta(db, 'btoken_expires')) || 0;
     if (!(await H32Sync.count(db, 'outbox'))) return;
-    const adapter = cloud === 'baidu'
-      ? H32Baidu.createAdapter(token, `${H32Baidu.APP_DIR}/IPEE/Habitat32`)
-      : H32Sync.yandexAdapter(token);
+    const adapters = [H32Sync.yandexAdapter(token)];
+    if (btoken && (!btokenExpires || Date.now() < btokenExpires)) {
+      adapters.push(H32Baidu.createAdapter(btoken, `${H32Baidu.APP_DIR}/IPEE/Habitat32`));
+    }
     try {
-      await H32Sync.processOutbox(db, adapter);
+      await H32Sync.processOutbox(db, adapters);
       const cs = await self.clients.matchAll({ type: 'window' });
       cs.forEach((c) => c.postMessage({ type: 'synced', at: Date.now() }));
     } catch (err) {
-      if (err && err.name === 'AuthError') return; // do not retry with a bad token
+      if (err && (err.name === 'AuthError' || err.authClouds && err.authClouds.includes('yandex'))) return; // do not retry with a bad primary token
       throw err;                                     // let the browser retry later
     }
   })());

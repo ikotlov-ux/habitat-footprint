@@ -75,7 +75,7 @@
       const r = await check(await fetchT(`${API}?path=${encodeURIComponent(full)}&permanently=true`, { method: 'DELETE', headers: hdr(token) }, 30000), 'delete');
       if (!(r.ok || r.status === 202 || r.status === 204 || r.status === 404)) throw new Error(`delete: HTTP ${r.status}`);
     }
-    return { ensureDir, uploadOne, deleteOne };
+    return { id: 'yandex', ensureDir, uploadOne, deleteOne };
   }
   async function uploadRetry(adapter, path, blob, op) {
     let err;
@@ -92,34 +92,74 @@
   }
 
   /** Upload the outbox. Small data files (CSV/GPX) go first, then photos, oldest first.
-   *  A failed file does not stop the queue: it stays in the outbox and the rest continue.
-   *  Items re-queued while uploading (newer `updated`) are kept for the next run. */
+   *  A failed file does not stop the other files. Re-queued newer versions are preserved.
+   *  Cloud adapters have stable ids. `targets` and per-cloud `sent` receipts keep a file
+   *  queued until every required cloud has received that exact version. */
   async function processOutbox(db, adapter, onProgress) {
-    // order: data files, deletions, photo uploads; oldest first within a group
+    const adapters = (Array.isArray(adapter) ? adapter : [adapter]).filter(Boolean);
+    if (!adapters.length) return 0;
+    const tracked = adapters.some((a) => a.id);
     const rank = (it) => (it.op === 'delete' ? 1 : /\.jpe?g$/i.test(it.path) ? 2 : 0);
     const items = (await getAll(db, 'outbox')).sort((a, b) =>
       (rank(a) - rank(b)) || ((a.updated || 0) - (b.updated || 0)));
     let done = 0, failed = 0, streak = 0, lastErr = null;
+    const completed = new Set(), disabled = new Set(), authClouds = new Set(), cloudStreaks = new Map();
     for (let i = 0; i < items.length; i++) {
-      const it = items[i];
-      try {
-        await uploadRetry(adapter, it.path, it.blob, it.op);
-        const cur = await get(db, 'outbox', it.path);
-        if (cur && cur.updated === it.updated) await del(db, 'outbox', it.path);
-        done++; streak = 0;
-      } catch (e) {
-        if (e && e.name === 'AuthError') throw e;
-        failed++; streak++; lastErr = e;
-        // no connection at all: stop this run and let the scheduler retry later
-        if (streak >= 4 || (typeof navigator !== 'undefined' && navigator.onLine === false)) break;
+      const original = items[i];
+      let stop = false;
+      if (tracked) {
+        const required = original.targets || ['yandex'];
+        for (const current of adapters) {
+          const cloudId = current.id || 'yandex';
+          if (!required.includes(cloudId) || disabled.has(cloudId)
+            || (original.sent && original.sent[cloudId] === original.updated)) continue;
+          try {
+            await uploadRetry(current, original.path, original.blob, original.op);
+            cloudStreaks.set(cloudId, 0);
+            const latest = await get(db, 'outbox', original.path);
+            if (!latest || latest.updated !== original.updated) break; // a newer version is already queued
+            const sent = Object.assign({}, latest.sent || {});
+            sent[cloudId] = original.updated;
+            await put(db, 'outbox', Object.assign({}, latest, { sent }));
+          } catch (e) {
+            failed++; lastErr = e;
+            const n = (cloudStreaks.get(cloudId) || 0) + 1;
+            cloudStreaks.set(cloudId, n);
+            if (e && e.name === 'AuthError') { authClouds.add(cloudId); disabled.add(cloudId); }
+            else if (n >= 4) disabled.add(cloudId);
+            if (typeof navigator !== 'undefined' && navigator.onLine === false) { stop = true; break; }
+          }
+        }
+        const latest = await get(db, 'outbox', original.path);
+        if (latest && latest.updated === original.updated) {
+          const sent = latest.sent || {};
+          if (required.every((cloudId) => sent[cloudId] === original.updated)) {
+            await del(db, 'outbox', original.path);
+            completed.add(original.path); done++;
+          }
+        }
+      } else {
+        // Backward-compatible single adapter, also used by the isolated test build.
+        try {
+          await uploadRetry(adapters[0], original.path, original.blob, original.op);
+          const cur = await get(db, 'outbox', original.path);
+          if (cur && cur.updated === original.updated) await del(db, 'outbox', original.path);
+          completed.add(original.path); done++; streak = 0;
+        } catch (e) {
+          if (e && e.name === 'AuthError') throw e;
+          failed++; streak++; lastErr = e;
+          if (streak >= 4 || (typeof navigator !== 'undefined' && navigator.onLine === false)) stop = true;
+        }
       }
       if (onProgress) onProgress(i + 1, items.length, done);
+      if (stop) break;
     }
     if (done) await putMeta(db, 'lastSync', Date.now());
     if (failed || streak) {
-      const left = items.length - done;
+      const left = items.filter((it) => !completed.has(it.path)).length;
       const err = new Error(`${(lastErr && lastErr.message) || lastErr} (${left})`);
       err.uploaded = done;
+      err.authClouds = Array.from(authClouds);
       throw err;
     }
     await putMeta(db, 'lastError', null);

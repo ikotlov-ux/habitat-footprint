@@ -2,7 +2,7 @@ name: Daily field digest
 
 on:
   schedule:
-    # 20:00 UTC = 23:00 МСК = 06:00 следующего дня в Бастаке (UTC+10).
+    # 20:00 UTC = 23:00 МСК (UTC+3), сводка за текущий московский день.
     - cron: '0 20 * * *'
   workflow_dispatch:
 

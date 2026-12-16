@@ -217,7 +217,7 @@
       const bad = (j.info || []).filter((x) => x && x.errno && x.errno !== -9 && x.errno !== 31066);
       if (bad.length) throw new Error(`delete item: errno ${bad[0].errno}`);
     }
-    return { ensureDir, uploadOne, deleteOne };
+    return { id: 'baidu', ensureDir, uploadOne, deleteOne };
   }
 
   root.H32Baidu = { APP_KEY, APP_DIR, STATE_TTL, authorizeUrl, readCallback, createAdapter, md5, clearState };

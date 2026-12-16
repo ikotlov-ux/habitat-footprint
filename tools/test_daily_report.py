@@ -43,16 +43,34 @@ class ReportTests(unittest.TestCase):
         day = dt.date(2026, 12, 15)
         self.assertEqual(report.fun_for_date(day), report.fun_for_date(day))
 
-    def test_bastak_date_boundary(self):
+    def test_moscow_date_boundary(self):
         utc = dt.timezone.utc
         self.assertEqual(
-            report.bastak_today(dt.datetime(2026, 12, 15, 13, 59, tzinfo=utc)),
+            report.moscow_today(dt.datetime(2026, 12, 15, 20, 59, tzinfo=utc)),
             dt.date(2026, 12, 15),
         )
         self.assertEqual(
-            report.bastak_today(dt.datetime(2026, 12, 15, 14, 0, tzinfo=utc)),
+            report.moscow_today(dt.datetime(2026, 12, 15, 21, 0, tzinfo=utc)),
             dt.date(2026, 12, 16),
         )
+
+    def test_digest_uses_current_moscow_day_and_labels(self):
+        dataset = report.Dataset()
+        with mock.patch.object(report, "moscow_today", return_value=dt.date(2026, 12, 16)), \
+                mock.patch.object(report, "scan_dataset", return_value=dataset), \
+                mock.patch.object(report, "YandexDisk"), mock.patch.object(report, "Telegram") as telegram_class:
+            telegram = telegram_class.return_value
+            with mock.patch.dict("os.environ", {
+                "TELEGRAM_BOT_TOKEN": "not-a-real-token",
+                "TELEGRAM_CHAT_ID": "-100200",
+                "YANDEX_DISK_TOKEN": "not-a-real-disk-token",
+            }, clear=True):
+                self.assertEqual(report.digest_command(), 0)
+        text = telegram.send.call_args.args[0]
+        self.assertIn("Отчётный день по Москве (UTC+3): 16.12.2026", text)
+        self.assertIn("Данных за 16.12.2026 не поступало", text)
+        self.assertNotIn("Бастак", text)
+        self.assertNotIn("15.12.2026", text)
 
     def test_folder_date_formats_and_invalid_names(self):
         self.assertEqual(report.parse_day_folder("09-12-26"), dt.date(2026, 12, 9))
@@ -283,7 +301,7 @@ def check_local(root):
     dataset = report.scan_dataset(LocalDisk(root))
     if not dataset.observers:
         raise RuntimeError("В локальном дереве не найдено данных наблюдателей")
-    text = report.render_digest(dataset, report.bastak_today() - dt.timedelta(days=1))
+    text = report.render_digest(dataset, report.moscow_today())
     parts = report.split_telegram_message(text)
     print(
         "Локальная проверка: {0} наблюдателей, первая дата {1}, сводка {2} символов, сообщений {3}.".format(

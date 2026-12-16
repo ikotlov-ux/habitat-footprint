@@ -27,7 +27,7 @@ import urllib.request
 from dataclasses import dataclass, field
 
 
-BASTAK_TZ = dt.timezone(dt.timedelta(hours=10), name="Bastak")
+MOSCOW_TZ = dt.timezone(dt.timedelta(hours=3), name="Moscow")
 DISK_ROOT = "disk:/IPEE/Habitat32"
 BOT_USERNAME = "habitat_footprint_bot"
 RETRY_DELAYS = (5, 15, 45)  # Три повтора после первоначального запроса.
@@ -110,13 +110,13 @@ class Dataset:
     first_day: object = None
 
 
-def bastak_today(now=None):
-    """Текущая календарная дата в Бастаке (UTC+10)."""
+def moscow_today(now=None):
+    """Текущая календарная дата в Москве (UTC+3)."""
     if now is None:
-        return dt.datetime.now(BASTAK_TZ).date()
+        return dt.datetime.now(MOSCOW_TZ).date()
     if now.tzinfo is None:
         raise ValueError("now должен содержать часовой пояс")
-    return now.astimezone(BASTAK_TZ).date()
+    return now.astimezone(MOSCOW_TZ).date()
 
 
 def parse_day_folder(name):
@@ -492,7 +492,7 @@ def render_digest(dataset, report_day):
     if dataset.first_day is not None:
         total_heading += " (с {0})".format(display_day(dataset.first_day))
     sections = [
-        "<b>Habitat/Footprint — полевая сводка</b>\nОтчётный день по Бастаку (UTC+10): {0}".format(display_day(report_day)),
+        "<b>Habitat/Footprint — полевая сводка</b>\nОтчётный день по Москве (UTC+3): {0}".format(display_day(report_day)),
         render_section(
             dataset, report_day, report_day, "День: {0}".format(display_day(report_day)),
             single_day=report_day, missing_for=report_day,
@@ -510,7 +510,7 @@ def render_digest(dataset, report_day):
 def help_text():
     return (
         "<b>Команды бота</b>\n"
-        "/today — текущий день по Бастаку (UTC+10)\n"
+        "/today — текущий день по Москве (UTC+3)\n"
         "/week — последние 7 дней, включая сегодня\n"
         "/total — данные за всё время\n"
         "/help — этот список\n\n"
@@ -522,7 +522,7 @@ def help_text():
 def render_command(command, dataset, today):
     if command == "today":
         body = render_section(
-            dataset, today, today, "Сегодня по Бастаку: {0}".format(display_day(today)),
+            dataset, today, today, "Сегодня по Москве: {0}".format(display_day(today)),
             single_day=today, missing_for=today,
         )
     elif command == "week":
@@ -567,7 +567,7 @@ def required_env(name):
 def digest_command():
     bot_token = os.environ.get("TELEGRAM_BOT_TOKEN", "").strip()
     chat_id = os.environ.get("TELEGRAM_CHAT_ID", "").strip()
-    report_day = bastak_today() - dt.timedelta(days=1)
+    report_day = moscow_today()
     try:
         bot_token = required_env("TELEGRAM_BOT_TOKEN")
         chat_id = required_env("TELEGRAM_CHAT_ID")
@@ -605,7 +605,7 @@ def poll_command():
             raise RuntimeError("Telegram: события без update_id")
         handled = 0
         dataset_cache = {}
-        today = bastak_today()
+        today = moscow_today()
         processed_id = None
 
         try:
