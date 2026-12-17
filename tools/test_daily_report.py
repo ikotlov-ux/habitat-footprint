@@ -71,6 +71,33 @@ class ReportTests(unittest.TestCase):
         self.assertIn("Данных за 16.12.2026 не поступало", text)
         self.assertNotIn("Бастак", text)
         self.assertNotIn("15.12.2026", text)
+        self.assertIn("<b>English</b>", text)
+        self.assertIn("Report day (Moscow, UTC+3): 16.12.2026", text)
+        self.assertIn("No data received for 16.12.2026", text)
+        self.assertIn("/week — last 7 days, including today", text)
+        self.assertTrue(text.rstrip().endswith("/help — this list"))
+
+    def test_commands_and_english_repeat_all_report_data(self):
+        dataset = report.Dataset()
+        dataset.first_day = dt.date(2026, 12, 16)
+        dataset.observers["Kotlov"] = {
+            dt.date(2026, 12, 16): report.DayStats(
+                points=2, snow=1, photos_arrived=3, photos_taken=4,
+                tracks=1, files=3, point_csvs=1, gpx_files=1,
+            )
+        }
+        text = report.render_digest(dataset, dt.date(2026, 12, 16))
+        self.assertEqual(text.count("points 2 (snow: 1), photos 3/4, animal signs 1"), 6)
+        self.assertIn("photos have not finished uploading (taken 4, arrived 3)", text)
+        self.assertIn("All time (since 16.12.2026)", text)
+        self.assertIn("Baidu Netdisk: no data yet", text)
+        self.assertLess(text.index("<b>Команды бота</b>"), text.index("<b>English</b>"))
+        self.assertTrue(text.rstrip().endswith("/help — this list"))
+        for command in ("today", "week", "total"):
+            response = report.render_command(command, dataset, dt.date(2026, 12, 16))
+            self.assertIn("<b>English</b>", response)
+            self.assertIn("animal signs 1", response)
+            self.assertTrue(response.rstrip().endswith("/help — this list"))
 
     def test_folder_date_formats_and_invalid_names(self):
         self.assertEqual(report.parse_day_folder("09-12-26"), dt.date(2026, 12, 9))
@@ -185,7 +212,11 @@ class ReportTests(unittest.TestCase):
         self.assertIn("/today", response)
         self.assertIn("/total", response)
         self.assertIn("Можно добавить @habitat_footprint_bot", response)
-        self.assertIn(response.split("\n\n")[-1], report.FUN_LINES)
+        self.assertIn("<b>English</b>", response)
+        self.assertIn("You can add @habitat_footprint_bot", response)
+        self.assertTrue(response.rstrip().endswith("/help — this list"))
+        russian = response.split("<b>English</b>")[0]
+        self.assertIn(russian.rstrip().split("\n\n")[-2], report.FUN_LINES)
         bot.acknowledge.assert_called_once_with(43)
 
     def test_empty_updates_do_not_require_disk_token(self):

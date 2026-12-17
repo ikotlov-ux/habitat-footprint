@@ -410,14 +410,19 @@ def aggregate(days, start=None, end=None):
     return result
 
 
-def stats_line(stats):
+def stats_line(stats, lang="ru"):
+    if lang == "en":
+        return "points {0} (snow: {1}), photos {2}/{3}, animal signs {4}".format(
+            stats.points, stats.snow, stats.photos_arrived, stats.photos_taken, stats.tracks,
+        )
     return (
         "точки {0} (снег: {1}), фото {2}/{3}, следы {4}"
         .format(stats.points, stats.snow, stats.photos_arrived, stats.photos_taken, stats.tracks)
     )
 
 
-def render_section(dataset, start, end, heading, *, single_day=None, missing_for=None):
+def render_section(dataset, start, end, heading, *, single_day=None, missing_for=None, lang="ru"):
+    english = lang == "en"
     lines = ["<b>{0}</b>".format(heading)]
     totals = DayStats()
     observers_with_lines = 0
@@ -429,13 +434,13 @@ def render_section(dataset, start, end, heading, *, single_day=None, missing_for
             observers_with_lines += 1
             totals.add(stats)
             name = html.escape(observer)
-            lines.append("{0}: {1}".format(name, stats_line(stats)))
+            lines.append("{0}: {1}".format(name, stats_line(stats, lang)))
             if stats.photos_arrived < stats.photos_taken:
-                lines.append(
-                    "⚠️ {0}: фото не догрузились (снято {1}, дошло {2})".format(
-                        name, stats.photos_taken, stats.photos_arrived,
-                    )
+                warning = (
+                    "⚠️ {0}: photos have not finished uploading (taken {1}, arrived {2})"
+                    if english else "⚠️ {0}: фото не догрузились (снято {1}, дошло {2})"
                 )
+                lines.append(warning.format(name, stats.photos_taken, stats.photos_arrived))
             for day in sorted(days):
                 if start is not None and day < start:
                     continue
@@ -443,20 +448,21 @@ def render_section(dataset, start, end, heading, *, single_day=None, missing_for
                     continue
                 day_stats = days[day]
                 if day_stats.has_files and (not day_stats.point_csvs or not day_stats.gpx_files):
-                    lines.append(
-                        "⚠️ {0} {1}: нет файлов дня (CSV/GPX)".format(
-                            name, display_day(day),
-                        )
+                    warning = (
+                        "⚠️ {0} {1}: daily files missing (CSV/GPX)"
+                        if english else "⚠️ {0} {1}: нет файлов дня (CSV/GPX)"
                     )
+                    lines.append(warning.format(name, display_day(day)))
 
     if not observers_with_lines:
         if single_day is not None:
-            lines.append("Данных за {0} не поступало".format(display_day(single_day)))
+            template = "No data received for {0}" if english else "Данных за {0} не поступало"
+            lines.append(template.format(display_day(single_day)))
         elif start is not None:
-            lines.append("Данных за этот период не поступало")
+            lines.append("No data received for this period" if english else "Данных за этот период не поступало")
         else:
-            lines.append("Данных пока нет")
-    lines.append("<b>Итого:</b> " + stats_line(totals))
+            lines.append("No data yet" if english else "Данных пока нет")
+    lines.append(("<b>Total:</b> " if english else "<b>Итого:</b> ") + stats_line(totals, lang))
 
     if missing_for is not None:
         week_start = missing_for - dt.timedelta(days=6)
@@ -468,7 +474,8 @@ def render_section(dataset, start, end, heading, *, single_day=None, missing_for
             )
             today_stats = days.get(missing_for, DayStats())
             if active and not today_stats.has_data:
-                lines.append("❌ {0}: за день нет данных".format(html.escape(observer)))
+                template = "❌ {0}: no data for the day" if english else "❌ {0}: за день нет данных"
+                lines.append(template.format(html.escape(observer)))
     return "\n".join(lines)
 
 
@@ -482,15 +489,45 @@ def with_fun(text, day=None):
     return text.rstrip() + "\n\n" + line
 
 
-def baidu_placeholder():
-    return "百度网盘: ещё нет данных"
+def baidu_placeholder(lang="ru"):
+    return "Baidu Netdisk: no data yet" if lang == "en" else "百度网盘: ещё нет данных"
+
+
+def commands_text(lang="ru"):
+    if lang == "en":
+        return (
+            "<b>Bot commands</b>\n"
+            "/today — current Moscow day (UTC+3)\n"
+            "/week — last 7 days, including today\n"
+            "/total — all-time data\n"
+            "/help — this list"
+        )
+    return (
+        "<b>Команды бота</b>\n"
+        "/today — текущий день по Москве (UTC+3)\n"
+        "/week — последние 7 дней, включая сегодня\n"
+        "/total — данные за всё время\n"
+        "/help — этот список"
+    )
+
+
+def bilingual(russian, english, day=None):
+    """Одинаковые данные на двух языках; список команд завершает сообщение."""
+    body = with_fun(russian.rstrip(), day)
+    return (
+        body + "\n\n" + commands_text("ru")
+        + "\n\n<b>English</b>\n" + english.rstrip() + "\n\n" + commands_text("en")
+    )
 
 
 def render_digest(dataset, report_day):
     week_start = report_day - dt.timedelta(days=6)
     total_heading = "Всего"
+    total_heading_en = "All time"
     if dataset.first_day is not None:
-        total_heading += " (с {0})".format(display_day(dataset.first_day))
+        suffix = " (с {0})".format(display_day(dataset.first_day))
+        total_heading += suffix
+        total_heading_en += " (since {0})".format(display_day(dataset.first_day))
     sections = [
         "<b>Habitat/Footprint — полевая сводка</b>\nОтчётный день по Москве (UTC+3): {0}".format(display_day(report_day)),
         render_section(
@@ -504,19 +541,31 @@ def render_digest(dataset, report_day):
         render_section(dataset, None, None, total_heading),
         baidu_placeholder(),
     ]
-    return with_fun("\n\n".join(sections), report_day)
+    sections_en = [
+        "<b>Habitat/Footprint — field digest</b>\nReport day (Moscow, UTC+3): {0}".format(display_day(report_day)),
+        render_section(
+            dataset, report_day, report_day, "Day: {0}".format(display_day(report_day)),
+            single_day=report_day, missing_for=report_day, lang="en",
+        ),
+        render_section(
+            dataset, week_start, report_day,
+            "7 days: {0}–{1}".format(display_day(week_start), display_day(report_day)), lang="en",
+        ),
+        render_section(dataset, None, None, total_heading_en, lang="en"),
+        baidu_placeholder("en"),
+    ]
+    return bilingual("\n\n".join(sections), "\n\n".join(sections_en), report_day)
 
 
-def help_text():
-    return (
-        "<b>Команды бота</b>\n"
-        "/today — текущий день по Москве (UTC+3)\n"
-        "/week — последние 7 дней, включая сегодня\n"
-        "/total — данные за всё время\n"
-        "/help — этот список\n\n"
+def help_text(lang="ru"):
+    delay = (
+        "You can add @habitat_footprint_bot to any command. "
+        "Polling runs every 10 minutes, so a reply may take 10–20 minutes."
+        if lang == "en" else
         "Можно добавить @habitat_footprint_bot к любой команде. "
         "Опрос запускается каждые 10 минут, поэтому возможна задержка ответа до 10–20 минут."
     )
+    return delay
 
 
 def render_command(command, dataset, today):
@@ -525,20 +574,34 @@ def render_command(command, dataset, today):
             dataset, today, today, "Сегодня по Москве: {0}".format(display_day(today)),
             single_day=today, missing_for=today,
         )
+        body_en = render_section(
+            dataset, today, today, "Today (Moscow): {0}".format(display_day(today)),
+            single_day=today, missing_for=today, lang="en",
+        )
     elif command == "week":
         start = today - dt.timedelta(days=6)
         body = render_section(
             dataset, start, today,
             "7 дней: {0}–{1}".format(display_day(start), display_day(today)),
         )
+        body_en = render_section(
+            dataset, start, today,
+            "7 days: {0}–{1}".format(display_day(start), display_day(today)), lang="en",
+        )
     elif command == "total":
         heading = "Всего"
+        heading_en = "All time"
         if dataset.first_day is not None:
             heading += " (с {0})".format(display_day(dataset.first_day))
+            heading_en += " (since {0})".format(display_day(dataset.first_day))
         body = render_section(dataset, None, None, heading)
+        body_en = render_section(dataset, None, None, heading_en, lang="en")
     else:
         raise ValueError("Неизвестная команда")
-    return with_fun(body + "\n\n" + baidu_placeholder())
+    return bilingual(
+        body + "\n\n" + baidu_placeholder(),
+        body_en + "\n\n" + baidu_placeholder("en"),
+    )
 
 
 def parse_command(text):
@@ -621,7 +684,7 @@ def poll_command():
                 handled += 1
                 try:
                     if command == "help":
-                        response = with_fun(help_text())
+                        response = bilingual(help_text("ru"), help_text("en"))
                     else:
                         if "dataset" not in dataset_cache:
                             disk = YandexDisk(required_env("YANDEX_DISK_TOKEN"))
@@ -654,7 +717,7 @@ def poll_command():
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     subparsers = parser.add_subparsers(dest="command", required=True)
-    subparsers.add_parser("digest", help="сводка за завершившийся день")
+    subparsers.add_parser("digest", help="двуязычная сводка за текущий московский день")
     subparsers.add_parser("poll", help="обработать команды Telegram")
     args = parser.parse_args(argv)
     return digest_command() if args.command == "digest" else poll_command()
