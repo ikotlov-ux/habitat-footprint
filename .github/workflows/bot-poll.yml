@@ -4,6 +4,11 @@ on:
   schedule:
     - cron: '*/10 * * * *'
   workflow_dispatch:
+    inputs:
+      force_refresh:
+        description: 'Пересканировать Яндекс Диск, игнорируя кеш'
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -21,9 +26,17 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: '3.12'
+      - name: Restore dataset cache
+        uses: actions/cache@v4
+        continue-on-error: true
+        with:
+          path: tools/cache
+          key: hf-dataset-${{ github.run_id }}-${{ github.run_attempt }}
+          restore-keys: hf-dataset-
       - name: Poll commands and acknowledge updates
         env:
           TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
           TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
           YANDEX_DISK_TOKEN: ${{ secrets.YANDEX_DISK_TOKEN }}
+          HF_FORCE_REFRESH: ${{ inputs.force_refresh }}
         run: python tools/daily_report.py poll

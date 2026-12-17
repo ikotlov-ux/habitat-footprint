@@ -3,7 +3,11 @@
 
 import argparse
 import datetime as dt
+import json
+import os
 import pathlib
+import tempfile
+import time
 import unittest
 from unittest import mock
 
@@ -32,6 +36,25 @@ def directory(name):
 
 def csv_file(name):
     return {"type": "file", "name": name}
+
+
+def make_dataset():
+    dataset = report.Dataset()
+    dataset.first_day = dt.date(2026, 12, 1)
+    dataset.observers["Kotlov"] = {
+        dt.date(2026, 12, 16): report.DayStats(
+            points=2, snow=1, photos_arrived=3, photos_taken=4,
+            tracks=1, files=3, point_csvs=1, gpx_files=1,
+        )
+    }
+    return dataset
+
+
+def write_cache(path, dataset, age_minutes=0):
+    payload = report.dataset_to_json(dataset)
+    payload["updated_at"] = int(time.time()) - age_minutes * 60
+    with open(path, "w", encoding="utf-8") as handle:
+        json.dump(payload, handle, ensure_ascii=False)
 
 
 class ReportTests(unittest.TestCase):
@@ -281,6 +304,123 @@ class ReportTests(unittest.TestCase):
         ):
             self.assertEqual(report.poll_command(), 1)
         bot.acknowledge.assert_not_called()
+
+    def test_dataset_cache_roundtrip_and_validation(self):
+        payload = report.dataset_to_json(make_dataset())
+        restored = report.dataset_from_json(payload)
+        self.assertEqual(restored.first_day, dt.date(2026, 12, 1))
+        stats = restored.observers["Kotlov"][dt.date(2026, 12, 16)]
+        self.assertEqual(
+            (stats.points, stats.snow, stats.photos_arrived, stats.photos_taken, stats.tracks),
+            (2, 1, 3, 4, 1),
+        )
+        self.assertIsNone(report.dataset_from_json({"version": report.CACHE_VERSION + 1}))
+        self.assertIsNone(report.dataset_from_json({"version": report.CACHE_VERSION}))
+        self.assertIsNone(report.dataset_from_json({"version": report.CACHE_VERSION, "observers": []}))
+
+    def test_fresh_cache_avoids_disk_scan(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = os.path.join(tmp, "dataset-cache.json")
+            write_cache(path, make_dataset(), age_minutes=5)
+            with mock.patch.dict("os.environ", {"YANDEX_DISK_TOKEN": "disk"}, clear=True), mock.patch.object(
+                report, "scan_dataset", side_effect=AssertionError("диск не должен читаться"),
+            ):
+                dataset, collected, stale = report.acquire_dataset(path)
+        self.assertFalse(stale)
+        self.assertIsNotNone(collected)
+        self.assertEqual(dataset.observers["Kotlov"][dt.date(2026, 12, 16)].points, 2)
+
+    def test_stale_cache_triggers_one_scan_and_saves(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = os.path.join(tmp, "dataset-cache.json")
+            write_cache(path, make_dataset(), age_minutes=report.CACHE_TTL_MINUTES + 5)
+            with mock.patch.dict("os.environ", {"YANDEX_DISK_TOKEN": "disk"}, clear=True), mock.patch.object(
+                report, "YandexDisk", return_value=mock.Mock(),
+            ), mock.patch.object(report, "scan_dataset", return_value=make_dataset()) as scan:
+                dataset, collected, stale = report.acquire_dataset(path)
+            self.assertEqual(scan.call_count, 1)
+            self.assertFalse(stale)
+            self.assertIsNotNone(report.load_dataset_cache(path))
+
+    def test_force_refresh_ignores_fresh_cache(self):
+        with tempfile.TemporaryDirectory() as tmp, mock.patch.dict("os.environ", {
+            "YANDEX_DISK_TOKEN": "disk", "HF_FORCE_REFRESH": "true",
+        }, clear=True), mock.patch.object(report, "YandexDisk", return_value=mock.Mock()), mock.patch.object(
+            report, "scan_dataset", return_value=make_dataset(),
+        ) as scan:
+            path = os.path.join(tmp, "dataset-cache.json")
+            write_cache(path, make_dataset(), age_minutes=1)
+            report.acquire_dataset(path)
+        self.assertEqual(scan.call_count, 1)
+
+    def test_unavailable_disk_falls_back_to_recent_cache(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = os.path.join(tmp, "dataset-cache.json")
+            write_cache(path, make_dataset(), age_minutes=report.CACHE_MAX_AGE_MINUTES - 10)
+            with mock.patch.dict("os.environ", {"YANDEX_DISK_TOKEN": "disk"}, clear=True), mock.patch.object(
+                report, "scan_dataset", side_effect=RuntimeError("offline"),
+            ):
+                dataset, collected, stale = report.acquire_dataset(path)
+        self.assertTrue(stale)
+        self.assertIsNotNone(collected)
+        self.assertEqual(dataset.observers["Kotlov"][dt.date(2026, 12, 16)].points, 2)
+
+    def test_very_old_cache_is_not_used_when_disk_is_down(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = os.path.join(tmp, "dataset-cache.json")
+            write_cache(path, make_dataset(), age_minutes=report.CACHE_MAX_AGE_MINUTES + 10)
+            with mock.patch.dict("os.environ", {"YANDEX_DISK_TOKEN": "disk"}, clear=True), mock.patch.object(
+                report, "scan_dataset", side_effect=RuntimeError("offline"),
+            ):
+                with self.assertRaises(RuntimeError):
+                    report.acquire_dataset(path)
+
+    def test_invalid_cache_json_is_ignored(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = os.path.join(tmp, "dataset-cache.json")
+            with open(path, "w", encoding="utf-8") as handle:
+                handle.write("не json")
+            with mock.patch.dict("os.environ", {"YANDEX_DISK_TOKEN": "disk"}, clear=True), mock.patch.object(
+                report, "YandexDisk", return_value=mock.Mock(),
+            ), mock.patch.object(report, "scan_dataset", return_value=make_dataset()):
+                dataset, collected, stale = report.acquire_dataset(path)
+        self.assertFalse(stale)
+        self.assertEqual(dataset.observers["Kotlov"][dt.date(2026, 12, 16)].points, 2)
+
+    def test_duplicate_commands_get_one_response(self):
+        bot = mock.Mock()
+        bot.chat_id = "-100200"
+        bot.get_updates.return_value = [
+            {"update_id": 50 + i, "message": {"chat": {"id": -100200}, "text": "/today"}}
+            for i in range(4)
+        ]
+        collected = dt.datetime(2026, 12, 17, 16, 45, tzinfo=dt.timezone.utc)
+        with mock.patch.dict("os.environ", {
+            "TELEGRAM_BOT_TOKEN": "not-a-real-token",
+            "TELEGRAM_CHAT_ID": "-100200",
+        }, clear=True), mock.patch.object(report, "Telegram", return_value=bot), mock.patch.object(
+            report, "acquire_dataset", return_value=(make_dataset(), collected, False),
+        ) as acquire:
+            self.assertEqual(report.poll_command(), 0)
+        self.assertEqual(acquire.call_count, 1)
+        self.assertEqual(bot.send.call_count, 1)
+        response = bot.send.call_args.args[0]
+        self.assertIn("Данные собраны: 17.12.2026 19:45 МСК", response)
+        self.assertIn("Data collected: 17 Dec 2026 19:45 Moscow time", response)
+        self.assertTrue(response.rstrip().endswith("/help — this list"))
+        bot.acknowledge.assert_called_once_with(54)
+
+    def test_command_response_shows_collection_time_and_stale_warning(self):
+        collected = dt.datetime(2026, 12, 17, 16, 45, tzinfo=dt.timezone.utc)
+        response = report.render_command("today", make_dataset(), dt.date(2026, 12, 17), collected)
+        self.assertIn("Данные собраны: 17.12.2026 19:45 МСК", response)
+        self.assertIn("Data collected: 17 Dec 2026 19:45 Moscow time", response)
+        self.assertTrue(response.rstrip().endswith("/help — this list"))
+        stale = report.render_command("today", make_dataset(), dt.date(2026, 12, 17), collected, True)
+        self.assertIn("⚠️ Данные на момент сборки: 17.12.2026 19:45 МСК", stale)
+        self.assertIn("⚠️ Data collected at: 17 Dec 2026 19:45 Moscow time", stale)
+        plain = report.render_command("today", make_dataset(), dt.date(2026, 12, 17))
+        self.assertNotIn("Данные собраны", plain)
 
     def test_long_messages_are_split_on_lines(self):
         lines = ["строка " + str(i) + " " + "я" * 100 for i in range(100)]

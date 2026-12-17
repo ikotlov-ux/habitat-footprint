@@ -33,6 +33,17 @@ BOT_USERNAME = "habitat_footprint_bot"
 RETRY_DELAYS = (5, 15, 45)  # Три повтора после первоначального запроса.
 REQUEST_TIMEOUT = 30
 
+# Кеш подсчитанной статистики между запусками опроса (файл вне Git).
+CACHE_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "cache")
+CACHE_PATH = os.path.join(CACHE_DIR, "dataset-cache.json")
+CACHE_VERSION = 1
+CACHE_TTL_MINUTES = 30          # Свежее значение — команды не читают Яндекс Диск.
+CACHE_MAX_AGE_MINUTES = 180     # Старше — не используем даже при недоступном Диске.
+DAY_STATS_FIELDS = (
+    "points", "snow", "photos_arrived", "photos_taken", "tracks",
+    "files", "point_csvs", "gpx_files",
+)
+
 FUN_LINES = (
     "Снег скрипит — значит, день идёт по плану!",
     "Точка записана — день уже не зря. Всё остальное — бонус.",
@@ -108,6 +119,73 @@ class DayStats:
 class Dataset:
     observers: dict = field(default_factory=dict)
     first_day: object = None
+
+
+def dataset_to_json(dataset):
+    """Сериализовать только подсчитанную статистику; токены и исходные файлы не входят."""
+    observers = {}
+    for name, days in dataset.observers.items():
+        observers[name] = {
+            day.isoformat(): {f: getattr(stats, f) for f in DAY_STATS_FIELDS}
+            for day, stats in days.items()
+        }
+    return {
+        "version": CACHE_VERSION,
+        "updated_at": int(time.time()),
+        "first_day": dataset.first_day.isoformat() if dataset.first_day else None,
+        "observers": observers,
+    }
+
+
+def dataset_from_json(payload):
+    """Восстановить Dataset; чужая версия или любой сбой формата отклоняются."""
+    if not isinstance(payload, dict) or payload.get("version") != CACHE_VERSION:
+        return None
+    observers = payload.get("observers")
+    if not isinstance(observers, dict):
+        return None
+    dataset = Dataset()
+    try:
+        if payload.get("first_day"):
+            dataset.first_day = dt.date.fromisoformat(payload["first_day"])
+        for name, days in observers.items():
+            if not isinstance(days, dict):
+                return None
+            restored = {}
+            for day_key, stats in days.items():
+                if not isinstance(stats, dict):
+                    return None
+                restored[dt.date.fromisoformat(day_key)] = DayStats(
+                    **{f: int(stats.get(f, 0)) for f in DAY_STATS_FIELDS}
+                )
+            dataset.observers[name] = restored
+    except (TypeError, ValueError):
+        return None
+    return dataset
+
+
+def cache_updated_at(path=CACHE_PATH):
+    try:
+        with open(path, "r", encoding="utf-8") as handle:
+            return int(json.load(handle)["updated_at"])
+    except (OSError, ValueError, KeyError, TypeError):
+        return None
+
+
+def load_dataset_cache(path=CACHE_PATH):
+    try:
+        with open(path, "r", encoding="utf-8") as handle:
+            return dataset_from_json(json.load(handle))
+    except (OSError, ValueError):
+        return None
+
+
+def save_dataset_cache(dataset, path=CACHE_PATH):
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    temporary = path + ".tmp"
+    with open(temporary, "w", encoding="utf-8") as handle:
+        json.dump(dataset_to_json(dataset), handle, ensure_ascii=False)
+    os.replace(temporary, path)
 
 
 def moscow_today(now=None):
@@ -568,7 +646,21 @@ def help_text(lang="ru"):
     return delay
 
 
-def render_command(command, dataset, today):
+def collected_note(at, stale=False, lang="ru"):
+    """Отметка времени сбора данных для ответов команд."""
+    if at is None:
+        return ""
+    local = at.astimezone(MOSCOW_TZ)
+    if lang == "en":
+        stamp = local.strftime("%d %b %Y %H:%M")
+        prefix = "⚠️ Data collected at: " if stale else "Data collected: "
+        return "\n\n" + prefix + stamp + " Moscow time"
+    stamp = local.strftime("%d.%m.%Y %H:%M")
+    prefix = "⚠️ Данные на момент сборки: " if stale else "Данные собраны: "
+    return "\n\n" + prefix + stamp + " МСК"
+
+
+def render_command(command, dataset, today, collected_at=None, stale=False):
     if command == "today":
         body = render_section(
             dataset, today, today, "Сегодня по Москве: {0}".format(display_day(today)),
@@ -599,8 +691,8 @@ def render_command(command, dataset, today):
     else:
         raise ValueError("Неизвестная команда")
     return bilingual(
-        body + "\n\n" + baidu_placeholder(),
-        body_en + "\n\n" + baidu_placeholder("en"),
+        body + "\n\n" + baidu_placeholder() + collected_note(collected_at, stale),
+        body_en + "\n\n" + baidu_placeholder("en") + collected_note(collected_at, stale, "en"),
     )
 
 
@@ -653,6 +745,34 @@ def digest_command():
         return 1
 
 
+def acquire_dataset(path=CACHE_PATH):
+    """Один скан за запуск: свежий кеш, иначе Яндекс Диск с сохранением кеша.
+    При недоступном Диске допускается кеш не старше CACHE_MAX_AGE_MINUTES."""
+    force = os.environ.get("HF_FORCE_REFRESH", "").strip().casefold() in {"1", "true", "yes"}
+    updated_at = cache_updated_at(path)
+    age = None if updated_at is None else max(0.0, (time.time() - updated_at) / 60)
+    if not force and updated_at is not None and age is not None and age < CACHE_TTL_MINUTES:
+        cached = load_dataset_cache(path)
+        if cached is not None:
+            print("Кеш данных: возраст {0} мин.".format(int(age)))
+            return cached, dt.datetime.fromtimestamp(updated_at, dt.timezone.utc), False
+    try:
+        dataset = scan_dataset(YandexDisk(required_env("YANDEX_DISK_TOKEN")))
+    except Exception as exc:
+        if age is not None and age <= CACHE_MAX_AGE_MINUTES:
+            cached = load_dataset_cache(path)
+            if cached is not None:
+                print("Яндекс Диск недоступен; использован кеш ({0} мин): {1}".format(int(age), safe_error(exc)))
+                return cached, dt.datetime.fromtimestamp(updated_at, dt.timezone.utc), True
+        raise
+    try:
+        save_dataset_cache(dataset, path)
+        print("Данные собраны и сохранены в кеш.")
+    except OSError as exc:
+        print("Не удалось сохранить кеш данных: " + safe_error(exc), file=sys.stderr)
+    return dataset, dt.datetime.now(dt.timezone.utc), False
+
+
 def poll_command():
     try:
         telegram = Telegram(
@@ -666,9 +786,11 @@ def poll_command():
         update_ids = [u.get("update_id") for u in updates]
         if any(not isinstance(update_id, int) for update_id in update_ids):
             raise RuntimeError("Telegram: события без update_id")
-        handled = 0
-        dataset_cache = {}
         today = moscow_today()
+        answered = set()
+        duplicates = 0
+        dataset = collected = None
+        stale = False
         processed_id = None
 
         try:
@@ -681,15 +803,19 @@ def poll_command():
                 if command is None:
                     processed_id = update_id
                     continue
-                handled += 1
+                if command in answered:
+                    # Одинаковая команда в этом же пакете уже получила ответ.
+                    duplicates += 1
+                    processed_id = update_id
+                    continue
+                answered.add(command)
                 try:
                     if command == "help":
                         response = bilingual(help_text("ru"), help_text("en"))
                     else:
-                        if "dataset" not in dataset_cache:
-                            disk = YandexDisk(required_env("YANDEX_DISK_TOKEN"))
-                            dataset_cache["dataset"] = scan_dataset(disk)
-                        response = render_command(command, dataset_cache["dataset"], today)
+                        if dataset is None:
+                            dataset, collected, stale = acquire_dataset()
+                        response = render_command(command, dataset, today, collected, stale)
                     telegram.send(response)
                 except Exception as exc:
                     error = "⚠️ Ошибка команды: " + html.escape(safe_error(exc), quote=False)
@@ -707,7 +833,11 @@ def poll_command():
             raise
         if processed_id is not None:
             telegram.acknowledge(processed_id + 1)
-        print("Обработано команд: {0}; события подтверждены.".format(handled))
+        print(
+            "Обработано команд: {0}; дубликатов пропущено: {1}; события подтверждены.".format(
+                len(answered), duplicates
+            )
+        )
         return 0
     except Exception as exc:
         print("Ошибка опроса: " + safe_error(exc), file=sys.stderr)
