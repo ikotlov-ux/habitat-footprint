@@ -1,8 +1,11 @@
 name: Poll Telegram commands
 
 on:
-  # Плановый опрос отключён: команды приходят мгновенно через webhook
-  # (Cloudflare Worker -> workflow_dispatch с client_payload).
+  # Команды приходят мгновенно через webhook:
+  # Cloudflare Worker -> repository_dispatch (event_type=webhook-command,
+  # client_payload содержит update или notify).
+  repository_dispatch:
+    types: [webhook-command]
   workflow_dispatch:
     inputs:
       force_refresh:

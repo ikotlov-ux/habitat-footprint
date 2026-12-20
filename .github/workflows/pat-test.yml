@@ -23,7 +23,7 @@ jobs:
             -H 'Accept: application/vnd.github+json' \
             -H 'X-GitHub-Api-Version: 2022-11-28' \
             -H 'User-Agent: habitat-footprint-test' \
-            https://api.github.com/repos/ikotlov-ux/habitat-footprint/actions/workflows/bot-poll.yml/dispatches \
-            -d '{"ref":"main","client_payload":{"notify":true}}')
+            https://api.github.com/repos/ikotlov-ux/habitat-footprint/dispatches \
+            -d '{"event_type":"webhook-command","client_payload":{"notify":true}}')
           echo "HTTP $code"
           cat /tmp/resp.txt

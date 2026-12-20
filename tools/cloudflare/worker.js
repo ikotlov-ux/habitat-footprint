@@ -87,7 +87,7 @@ async function dispatch(env, clientPayload) {
   const repo = env.GITHUB_REPO || "ikotlov-ux/habitat-footprint";
   const workflow = env.GITHUB_WORKFLOW || "bot-poll.yml";
   const response = await fetch(
-    `https://api.github.com/repos/${repo}/actions/workflows/${workflow}/dispatches`,
+    `https://api.github.com/repos/${repo}/dispatches`,
     {
       method: "POST",
       headers: {
@@ -96,7 +96,10 @@ async function dispatch(env, clientPayload) {
         "X-GitHub-Api-Version": "2022-11-28",
         "User-Agent": "habitat-footprint-worker",
       },
-      body: JSON.stringify({ ref: "main", client_payload: clientPayload }),
+      body: JSON.stringify({
+        event_type: "webhook-command",
+        client_payload: clientPayload,
+      }),
     },
   );
   if (!response.ok) {
