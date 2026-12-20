@@ -13,7 +13,7 @@ jobs:
     steps:
       - name: Dispatch bot-poll with notify payload
         env:
-          GITHUB_TOKEN_TEST: ${{ secrets.GITHUB_PAT_WORKER }}
+          GITHUB_TOKEN_TEST: ${{ secrets.WORKER_PAT }}
         run: |
           echo "len=${#GITHUB_TOKEN_TEST}"
           echo "prefix=${GITHUB_TOKEN_TEST:0:11}"
