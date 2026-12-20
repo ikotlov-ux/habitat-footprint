@@ -1,8 +1,8 @@
 name: Poll Telegram commands
 
 on:
-  schedule:
-    - cron: '*/10 * * * *'
+  # Плановый опрос отключён: команды приходят мгновенно через webhook
+  # (Cloudflare Worker -> workflow_dispatch с client_payload).
   workflow_dispatch:
     inputs:
       force_refresh:
