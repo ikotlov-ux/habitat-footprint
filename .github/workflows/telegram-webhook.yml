@@ -1,0 +1,29 @@
+name: Telegram webhook control
+
+on:
+  workflow_dispatch:
+    inputs:
+      action:
+        description: 'info — показать, set — включить webhook, delete — выключить'
+        type: choice
+        options: [info, set, delete]
+        default: info
+
+permissions:
+  contents: read
+
+jobs:
+  webhook:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Control Telegram webhook
+        env:
+          TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
+          TELEGRAM_WEBHOOK_SECRET: ${{ secrets.TELEGRAM_WEBHOOK_SECRET }}
+          WORKER_URL: ${{ vars.WORKER_URL }}
+        run: python tools/daily_report.py webhook ${{ inputs.action }}

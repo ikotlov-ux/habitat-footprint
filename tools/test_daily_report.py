@@ -422,6 +422,70 @@ class ReportTests(unittest.TestCase):
         plain = report.render_command("today", make_dataset(), dt.date(2026, 12, 17))
         self.assertNotIn("Данные собраны", plain)
 
+    def test_webhook_payload_answers_command(self):
+        bot = mock.Mock()
+        bot.chat_id = "-100200"
+        payload = json.dumps({
+            "update": {
+                "update_id": 7,
+                "message": {"chat": {"id": -100200}, "text": "/today@habitat_footprint_bot"},
+            }
+        })
+        collected = dt.datetime(2026, 12, 20, 7, 53, tzinfo=dt.timezone.utc)
+        with mock.patch.dict("os.environ", {
+            "TELEGRAM_BOT_TOKEN": "not-a-real-token",
+            "TELEGRAM_CHAT_ID": "-100200",
+            "HF_CLIENT_PAYLOAD": payload,
+        }, clear=True), mock.patch.object(report, "Telegram", return_value=bot), mock.patch.object(
+            report, "acquire_dataset", return_value=(make_dataset(), collected, False),
+        ) as acquire:
+            self.assertEqual(report.poll_command(), 0)
+        acquire.assert_called_once_with(force=False)
+        self.assertEqual(bot.send.call_count, 1)
+        self.assertIn("Данные собраны", bot.send.call_args.args[0])
+
+    def test_webhook_notify_refreshes_cache_without_sending(self):
+        bot = mock.Mock()
+        with mock.patch.dict("os.environ", {
+            "TELEGRAM_BOT_TOKEN": "not-a-real-token",
+            "TELEGRAM_CHAT_ID": "-100200",
+            "HF_CLIENT_PAYLOAD": json.dumps({"notify": True, "force_refresh": True}),
+        }, clear=True), mock.patch.object(report, "Telegram", return_value=bot), mock.patch.object(
+            report, "acquire_dataset", return_value=(make_dataset(), None, False),
+        ) as acquire:
+            self.assertEqual(report.poll_command(), 0)
+        acquire.assert_called_once_with(force=True)
+        bot.send.assert_not_called()
+
+    def test_webhook_ignores_other_chats_and_non_commands(self):
+        bot = mock.Mock()
+        bot.chat_id = "-100200"
+        payload = json.dumps({
+            "update": {"update_id": 8, "message": {"chat": {"id": -999}, "text": "/today"}}
+        })
+        with mock.patch.dict("os.environ", {
+            "TELEGRAM_BOT_TOKEN": "not-a-real-token",
+            "TELEGRAM_CHAT_ID": "-100200",
+            "HF_CLIENT_PAYLOAD": payload,
+        }, clear=True), mock.patch.object(report, "Telegram", return_value=bot), mock.patch.object(
+            report, "acquire_dataset",
+        ) as acquire:
+            self.assertEqual(report.poll_command(), 0)
+        acquire.assert_not_called()
+        bot.send.assert_not_called()
+
+    def test_poll_with_null_client_payload_uses_get_updates(self):
+        bot = mock.Mock()
+        bot.chat_id = "-100200"
+        bot.get_updates.return_value = []
+        with mock.patch.dict("os.environ", {
+            "TELEGRAM_BOT_TOKEN": "not-a-real-token",
+            "TELEGRAM_CHAT_ID": "-100200",
+            "HF_CLIENT_PAYLOAD": "null",
+        }, clear=True), mock.patch.object(report, "Telegram", return_value=bot):
+            self.assertEqual(report.poll_command(), 0)
+        bot.get_updates.assert_called_once()
+
     def test_long_messages_are_split_on_lines(self):
         lines = ["строка " + str(i) + " " + "я" * 100 for i in range(100)]
         parts = report.split_telegram_message("\n".join(lines))

@@ -5,6 +5,9 @@
 YANDEX_DISK_TOKEN):
     python tools/daily_report.py digest
     python tools/daily_report.py poll
+    python tools/daily_report.py webhook info|set|delete
+
+Режим poll также принимает событие webhook из HF_CLIENT_PAYLOAD (см. webhook_command).
 
 Используются только модули стандартной библиотеки Python.
 """
@@ -745,10 +748,10 @@ def digest_command():
         return 1
 
 
-def acquire_dataset(path=CACHE_PATH):
+def acquire_dataset(path=CACHE_PATH, force=False):
     """Один скан за запуск: свежий кеш, иначе Яндекс Диск с сохранением кеша.
     При недоступном Диске допускается кеш не старше CACHE_MAX_AGE_MINUTES."""
-    force = os.environ.get("HF_FORCE_REFRESH", "").strip().casefold() in {"1", "true", "yes"}
+    force = force or os.environ.get("HF_FORCE_REFRESH", "").strip().casefold() in {"1", "true", "yes"}
     updated_at = cache_updated_at(path)
     age = None if updated_at is None else max(0.0, (time.time() - updated_at) / 60)
     if not force and updated_at is not None and age is not None and age < CACHE_TTL_MINUTES:
@@ -773,7 +776,57 @@ def acquire_dataset(path=CACHE_PATH):
     return dataset, dt.datetime.now(dt.timezone.utc), False
 
 
+def webhook_command(raw):
+    """Обработать одно событие Telegram, доставленное через GitHub Actions.
+
+    Реле (Cloudflare Worker) передаёт событие в client_payload workflow:
+    {"update": {...}} — команда из чата, {"notify": true} — сигнал о новых
+    точках (обновить кеш без отправки сообщений). Webhook сам подтверждает
+    события Telegram, поэтому getUpdates/acknowledge здесь не нужны.
+    """
+    try:
+        payload = json.loads(raw)
+    except ValueError:
+        raise RuntimeError("HF_CLIENT_PAYLOAD: неверный JSON") from None
+    if not isinstance(payload, dict):
+        raise RuntimeError("HF_CLIENT_PAYLOAD: ожидался объект JSON")
+    if payload.get("notify"):
+        acquire_dataset(force=bool(payload.get("force_refresh")))
+        print("Кеш данных обновлён по сигналу о новых точках.")
+        return 0
+    update = payload.get("update")
+    if not isinstance(update, dict):
+        raise RuntimeError("HF_CLIENT_PAYLOAD: нет объекта update")
+    chat_id = os.environ.get("TELEGRAM_CHAT_ID", "").strip()
+    message = update.get("message") or {}
+    if str(message.get("chat", {}).get("id")) != chat_id:
+        print("Событие из другого чата пропущено.")
+        return 0
+    command = parse_command(message.get("text"))
+    if command is None:
+        print("Событие не является поддерживаемой командой.")
+        return 0
+    telegram = Telegram(required_env("TELEGRAM_BOT_TOKEN"), chat_id)
+    today = moscow_today()
+    if command == "help":
+        response = bilingual(help_text("ru"), help_text("en"))
+    else:
+        dataset, collected, stale = acquire_dataset(force=bool(payload.get("force_refresh")))
+        response = render_command(command, dataset, today, collected, stale)
+    telegram.send(response)
+    print("Команда {0} обработана из webhook-события.".format(command))
+    return 0
+
+
 def poll_command():
+    raw = os.environ.get("HF_CLIENT_PAYLOAD", "").strip()
+    if raw and raw != "null":
+        # Запуск по событию webhook/сигналу загрузки: одно событие, без getUpdates.
+        try:
+            return webhook_command(raw)
+        except Exception as exc:
+            print("Ошибка webhook-обработки: " + safe_error(exc), file=sys.stderr)
+            return 1
     try:
         telegram = Telegram(
             required_env("TELEGRAM_BOT_TOKEN"), required_env("TELEGRAM_CHAT_ID")
@@ -844,13 +897,48 @@ def poll_command():
         return 1
 
 
+def telegram_webhook_cli(action):
+    """Управление webhook бота: info | set | delete (запуск из GitHub Actions)."""
+    telegram = Telegram(required_env("TELEGRAM_BOT_TOKEN"), os.environ.get("TELEGRAM_CHAT_ID", "0"))
+    if action == "info":
+        info = telegram.call("getWebhookInfo")
+        print(json.dumps(info, ensure_ascii=False, indent=2))
+        return 0
+    if action == "delete":
+        print(telegram.call("deleteWebhook", drop_pending_updates="false"))
+        return 0
+    if action == "set":
+        url = required_env("WORKER_URL").rstrip("/")
+        secret = required_env("TELEGRAM_WEBHOOK_SECRET")
+        result = telegram.call(
+            "setWebhook",
+            url=url,
+            secret_token=secret,
+            allowed_updates=json.dumps(["message"]),
+            drop_pending_updates="false",
+        )
+        print(result)
+        return 0
+    raise ValueError("Неизвестное действие: " + action)
+
+
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     subparsers = parser.add_subparsers(dest="command", required=True)
     subparsers.add_parser("digest", help="двуязычная сводка за текущий московский день")
     subparsers.add_parser("poll", help="обработать команды Telegram")
+    webhook = subparsers.add_parser("webhook", help="управление Telegram webhook")
+    webhook.add_argument("action", choices=("info", "set", "delete"))
     args = parser.parse_args(argv)
-    return digest_command() if args.command == "digest" else poll_command()
+    if args.command == "digest":
+        return digest_command()
+    if args.command == "webhook":
+        try:
+            return telegram_webhook_cli(args.action)
+        except Exception as exc:
+            print("Ошибка webhook: " + safe_error(exc), file=sys.stderr)
+            return 1
+    return poll_command()
 
 
 if __name__ == "__main__":

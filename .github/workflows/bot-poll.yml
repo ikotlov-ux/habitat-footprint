@@ -39,4 +39,5 @@ jobs:
           TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
           YANDEX_DISK_TOKEN: ${{ secrets.YANDEX_DISK_TOKEN }}
           HF_FORCE_REFRESH: ${{ inputs.force_refresh }}
+          HF_CLIENT_PAYLOAD: ${{ toJSON(github.event.client_payload) }}
         run: python tools/daily_report.py poll
