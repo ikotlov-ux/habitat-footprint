@@ -798,7 +798,11 @@ def webhook_command(raw):
     if not isinstance(update, dict):
         raise RuntimeError("HF_CLIENT_PAYLOAD: нет объекта update")
     chat_id = os.environ.get("TELEGRAM_CHAT_ID", "").strip()
-    message = update.get("message") or {}
+    message = update.get("message")
+    if not isinstance(message, dict):
+        # Реле Worker передаёт компактную форму: {text, chat_id, update_id}.
+        # Поддерживаем и исходный Telegram update с вложенным message.
+        message = {"text": update.get("text"), "chat": {"id": update.get("chat_id")}}
     if str(message.get("chat", {}).get("id")) != chat_id:
         print("Событие из другого чата пропущено.")
         return 0

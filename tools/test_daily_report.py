@@ -428,7 +428,8 @@ class ReportTests(unittest.TestCase):
         payload = json.dumps({
             "update": {
                 "update_id": 7,
-                "message": {"chat": {"id": -100200}, "text": "/today@habitat_footprint_bot"},
+                "text": "/today@habitat_footprint_bot",
+                "chat_id": "-100200",
             }
         })
         collected = dt.datetime(2026, 12, 20, 7, 53, tzinfo=dt.timezone.utc)
